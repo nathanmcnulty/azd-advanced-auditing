@@ -2,18 +2,18 @@
 
 ## Supported validation toolchain
 
-Maintained PowerShell entry points and runbooks target PowerShell 7.6 or later. Use Pester 6.2.0 or later for the offline test suite; CI installs Pester 6.2.0. The validation workflow also runs PowerShell parsing and PSScriptAnalyzer at Error severity, builds Bicep with CLI 0.46.1, and compares the generated ARM template with `infra/main.json`.
+Maintained PowerShell entry points and runbooks target PowerShell 7.6 or later. The full offline Pester suite uses the same entry point locally and in CI. It imports Pester 6.2.0 and reports the PowerShell and Pester versions it uses.
 
-For a local Pester run, use PowerShell 7.6 or later and import a supported Pester version before running the suite:
+Before running the full suite, make Bicep CLI 0.46.1 available through `$env:AUD_BICEP_PATH` or `$HOME/.azure/bin/bicep.exe` (Windows) / `$HOME/.azure/bin/bicep` (Linux/macOS). The template tests compile `infra/main.bicep`.
 
-Before the full suite, make Bicep CLI 0.46.1 available through `$env:AUD_BICEP_PATH` or `$HOME/.azure/bin/bicep.exe` (Windows) / `$HOME/.azure/bin/bicep` (Linux/macOS); the template tests compile `infra/main.bicep`.
+From the repository root in PowerShell 7.6 or later:
 
 ```powershell
-$PSVersionTable.PSVersion
-Import-Module Pester -MinimumVersion 6.2.0 -Force
-(Get-Module Pester).Version
-Invoke-Pester -Path .\tests -CI
+Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser
+./scripts/Test-Repository.ps1
 ```
+
+CI also parses PowerShell, runs PSScriptAnalyzer at Error severity, and compares the Bicep build with `infra/main.json`.
 
 ## Operator write guards
 
