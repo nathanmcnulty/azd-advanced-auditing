@@ -37,7 +37,7 @@
         },
         {
           "path": "runbooks/Enable-AdvancedAuditing.ps1",
-          "sha256": "9c32f8d121baf3652b50a24ff10663016a9f0e30da5ec12f2bf9960c206c652f"
+          "sha256": "26da3d90120d7494d94b27b683cda5f8d506c81d5436e26caa9b3538970b7411"
         }
       ],
       "feature": "mailbox-auditing",
@@ -59,7 +59,7 @@
         },
         {
           "path": "runbooks/Enable-AdvancedAuditing.ps1",
-          "sha256": "9c32f8d121baf3652b50a24ff10663016a9f0e30da5ec12f2bf9960c206c652f"
+          "sha256": "26da3d90120d7494d94b27b683cda5f8d506c81d5436e26caa9b3538970b7411"
         }
       ],
       "feature": "mailbox-auditing",
