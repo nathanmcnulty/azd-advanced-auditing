@@ -14,7 +14,7 @@ This template helps an administrator:
 
 ## Quickstart
 
-Install [Azure Developer CLI](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd), Azure CLI, and PowerShell 7. Use an operator who can deploy Azure Automation, configure Exchange and Purview auditing, and perform the required Azure/Exchange assignments. Some environments already have the required Microsoft Graph permissions consented. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**.
+Install [Azure Developer CLI](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd), Azure CLI, and PowerShell 7.6 or later. Use an operator who can deploy Azure Automation, configure Exchange and Purview auditing, and perform the required Azure/Exchange assignments. Some environments already have the required Microsoft Graph permissions consented. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**.
 
 From a new empty directory, run:
 
