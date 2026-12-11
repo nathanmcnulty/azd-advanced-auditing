@@ -4,6 +4,22 @@ BeforeAll {
   $script:runnerPath = Join-Path $script:repoRoot 'scripts/Test-Repository.ps1'
 }
 
+Describe 'Supported script runtime baseline' {
+  It 'requires PowerShell 7.6 in every owned hook, runbook, and script' {
+    foreach ($directory in 'hooks', 'runbooks', 'scripts') {
+      $files = Get-ChildItem -LiteralPath (Join-Path $script:repoRoot $directory) -File |
+        Where-Object Extension -in '.ps1', '.psm1'
+      foreach ($file in $files) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+        $errors | Should -BeNullOrEmpty -Because $file.Name
+        $ast.ScriptRequirements.RequiredPSVersion | Should -Be ([version]'7.6') -Because $file.Name
+      }
+    }
+  }
+}
+
 Describe 'Supported offline test baseline' {
   It 'runs the actual full-suite entrypoint with the selected pinned Pester' {
     & {

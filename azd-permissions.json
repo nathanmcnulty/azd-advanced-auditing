@@ -15,7 +15,7 @@
         },
         {
           "path": "hooks/Common.ps1",
-          "sha256": "18517de951afd6b614cc1e02a929f046e5428041f7c34c771a8a54c542033263"
+          "sha256": "f175a40be4b871530d4b8bb43a6770494175d0dc8c88be8fb2ac030a7e7e0fde"
         }
       ],
       "feature": "baseline-deployment",
@@ -33,11 +33,11 @@
       "evidence": [
         {
           "path": "hooks/postprovision.ps1",
-          "sha256": "3ff6f7c567e56312404c21e290da645098d9702bdf6be800ec38c4b5b1dcebc5"
+          "sha256": "af3f9a0bae227fd65cb25de15f65f32b29bde01da40d83dec306b5e74fdde645"
         },
         {
           "path": "runbooks/Enable-AdvancedAuditing.ps1",
-          "sha256": "26da3d90120d7494d94b27b683cda5f8d506c81d5436e26caa9b3538970b7411"
+          "sha256": "1a68a71da963f33fb1219d8acb9b0fd38eca4c07571dccf39d7be45184b2f1fb"
         }
       ],
       "feature": "mailbox-auditing",
@@ -55,11 +55,11 @@
       "evidence": [
         {
           "path": "hooks/postprovision.ps1",
-          "sha256": "3ff6f7c567e56312404c21e290da645098d9702bdf6be800ec38c4b5b1dcebc5"
+          "sha256": "af3f9a0bae227fd65cb25de15f65f32b29bde01da40d83dec306b5e74fdde645"
         },
         {
           "path": "runbooks/Enable-AdvancedAuditing.ps1",
-          "sha256": "26da3d90120d7494d94b27b683cda5f8d506c81d5436e26caa9b3538970b7411"
+          "sha256": "1a68a71da963f33fb1219d8acb9b0fd38eca4c07571dccf39d7be45184b2f1fb"
         }
       ],
       "feature": "mailbox-auditing",
