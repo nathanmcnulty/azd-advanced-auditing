@@ -58,6 +58,11 @@ An older environment validated Azure deployment, schedule timing, domain lookup,
 
 Microsoft now documents that ExchangeOnlineManagement 3.10.0 and later require PowerShell 7.6. The old result is historical evidence, not a supported-platform determination. The template now uses PowerShell 7.6; [issue #1](https://github.com/nathanmcnulty/azd-advanced-auditing/issues/1) tracks the next authorized end-to-end retest.
 
+A [historical PowerShell 7.6.6 operator read probe](operator-read-validation-20261018.md)
+completed four Exchange reads for the lab operator. Both Purview connection
+forms returned `UnAuthorized`, leaving retention unqueried. The managed-identity
+retest remains open.
+
 References:
 
 - [Exchange Online PowerShell module requirements](https://learn.microsoft.com/powershell/exchange/exchange-online-powershell-v2)
