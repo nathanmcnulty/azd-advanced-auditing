@@ -23,15 +23,26 @@ Describe 'Supported script runtime baseline' {
 Describe 'Supported offline test baseline' {
   It 'runs the actual full-suite entrypoint with the selected pinned Pester' {
     & {
-      $state = @{ Calls = 0; Imported = $null; Path = $null; CI = $false }
+      $state = @{ Calls = 0; Imported = $null; Path = $null; CI = $false; PassThru = $false }
       function Import-Module { param($Name, $RequiredVersion, [switch]$Force, $ErrorAction) $state.Imported = "$Name/$RequiredVersion/$Force" }
       function Get-Module { param($Name) [pscustomobject]@{ Name = $Name; Version = [version]'6.2.0' } }
-      function Invoke-Pester { param($Path, [switch]$CI) $state.Calls++; $state.Path = $Path; $state.CI = $CI }
+      function Invoke-Pester {
+        param($Path, [switch]$CI, [switch]$PassThru)
+        $state.Calls++
+        $state.Path = $Path
+        $state.CI = $CI
+        $state.PassThru = $PassThru
+        [pscustomobject]@{
+          Result = 'Passed'; PassedCount = 1; FailedCount = 0; FailedBlocksCount = 0
+          FailedContainersCount = 0; InconclusiveCount = 0; NotRunCount = 0
+        }
+      }
       & $script:runnerPath
       $state.Imported | Should -Be 'Pester/6.2.0/True'
       $state.Calls | Should -Be 1
       $state.Path | Should -Be (Join-Path $script:repoRoot 'tests')
       $state.CI | Should -BeTrue
+      $state.PassThru | Should -BeTrue
     }
   }
 
