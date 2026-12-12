@@ -35,6 +35,40 @@ For an authorized read-only verification, omit `-Plan`. The validator uses the e
 
 Treat the JSON report as private because it includes target identifiers. A failed check returns exit code 1. Warnings include incomplete metadata and separate acceptance checks, so a successful exit alone cannot establish readiness. Verify schedule linkage, job outcomes, alert delivery, mailbox auditing, and effective Purview retention separately. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
 
+## Historical AUD-003 native alert evaluation
+
+[Draft PR #19](https://github.com/nathanmcnulty/azd-advanced-auditing/pull/19)
+recorded two independently reviewed lab results at published head
+`513c87c8f29c14cf2bd3daf9ba95777078712407`.
+
+- On 2026-10-16, the failed-job rule returned a scheduled `Fired` alert
+  for the tested rule and workspace. The query source was
+  `e7d4d07c579574bde2458154766121c302333860`.
+- On 2026-10-18, the retention-setup rule returned exactly one scheduled
+  `Fired` alert for the tested rule and workspace. The query source was
+  `b94a43dcfd335cb9e2dc5efaafb34165c2cdecb3`. Inert jobs ran on Azure
+  PowerShell `7.6.0-preview.5`. Native diagnostics yielded the expected
+  degraded, stale, and unknown rows, including a foreign-account payload
+  classified as unknown. The healthy row was excluded.
+
+Both rules used five-minute evaluation, a 30-minute window, and an action
+group with zero receivers. The retained cleanup receipts verified absence of
+the lab resources and managed identities, including the absence of recoverable
+workspace tombstones, and recorded an unchanged Azure CLI default subscription.
+
+Both revisions and the published head used the same historical
+`infra/queries/retention-setup.kql` (SHA-256
+`099f013de1d60f35227a6bfadb4769fd6ca2e13032c0b1787a60519e6cf8dc11`).
+It classified payloads with an absent or foreign `accountId` as unknown.
+Current main still filters by the trusted Automation `_ResourceId` and exact
+kind and schema version, then reads the payload status directly. The current
+full account ID is kept in the state record and omitted from JobStreams.
+
+The receipts cover native scheduled evaluation at the historical revisions.
+Current end-to-end validation, stable runtime acceptance, recipient delivery,
+deduplication, effective permissions, and Exchange and Purview acceptance
+remain outside their scope.
+
 ## Cleanup
 
 `azd down --purge` removes the Azure resources after the pre-down hook removes the Automation account's template-owned delete lock. It does not restore tenant audit ingestion, retention policies, Exchange service-principal links, roles, role groups, or mailbox state. Inventory exact tenant objects and settings before separately reverting any of them.
