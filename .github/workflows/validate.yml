@@ -33,13 +33,17 @@ jobs:
           Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
           Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
 
-      - name: Install pinned Bicep before compiled-template tests
-        shell: pwsh
+      - name: Install verified Bicep 0.46.1
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          az config set bicep.use_binary_from_path=false
-          az bicep install --version v0.46.1
+          set -euo pipefail
+          compiler_dir="$(mktemp -d "$RUNNER_TEMP/bicep-0.46.1.XXXXXX")"
+          compiler="$compiler_dir/bicep"
+          curl --fail --location --output "$compiler" 'https://github.com/Azure/bicep/releases/download/v0.46.1/bicep-linux-x64'
+          echo "3e011d629ea4311b7a7dd8f0040ab2b1a072ea4ff5d02cb75e0e55a9a6703fb9  $compiler" | sha256sum --check
+          chmod +x "$compiler"
+          "$compiler" --version
+          echo "AUD_BICEP_PATH=$compiler" >> "$GITHUB_ENV"
 
       - name: Parse PowerShell
         shell: pwsh
@@ -68,13 +72,8 @@ jobs:
         run: ./scripts/Test-Repository.ps1
 
       - name: Build Bicep
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          az config set bicep.use_binary_from_path=false
-          az bicep install --version v0.46.1
-          az bicep build --file ./infra/main.bicep --outfile ./infra/main.generated.json --only-show-errors
+        shell: bash
+        run: '"${AUD_BICEP_PATH}" build ./infra/main.bicep --outfile ./infra/main.generated.json'
 
       - name: Check generated ARM template
         shell: pwsh
