@@ -157,15 +157,18 @@ Describe 'Remediation runbook output privacy' {
     $script:runbookHarness = @'
 $ErrorActionPreference = 'Stop'
 $ConfirmPreference = 'None'
-$global:fixtureMailboxes = @(
-  [pscustomobject]@{ PrimarySmtpAddress = 'private.one@example.invalid' }
-  [pscustomobject]@{ PrimarySmtpAddress = 'private.two@example.invalid' }
-)
+$global:fixtureMailboxes = if ($env:AA_TEST_MODE -ne 'Empty') {
+  @('one', 'two', 'three') | ForEach-Object {
+    [pscustomobject]@{ PrimarySmtpAddress = "private.$_@example.invalid"; AuditEnabled = $false }
+  }
+}
 $global:setMailboxInvocations = 0
 $global:setMailboxExecutions = 0
+$global:inventoryCalls = 0
 $global:lookupCalls = 0
 $global:disconnectCalls = 0
-$runbookFailure = $null
+$global:fixtureFailure = [InvalidOperationException]::new('fixture provider failure with private.two@example.invalid')
+$originalFailurePropagated = $false
 
 function Get-Module {
   [CmdletBinding()]
@@ -191,8 +194,10 @@ function Get-Mailbox {
   param([string]$Identity, [string]$ResultSize, [scriptblock]$Filter)
   if ($PSBoundParameters.ContainsKey('Identity')) {
     $global:lookupCalls++
+    if ($env:AA_TEST_MODE -eq 'LookupFailure') { throw $global:fixtureFailure }
     return $global:fixtureMailboxes[0]
   }
+  $global:inventoryCalls++
   return $global:fixtureMailboxes
 }
 function Set-Mailbox {
@@ -208,8 +213,11 @@ function Set-Mailbox {
   $global:setMailboxInvocations++
   if ($PSCmdlet.ShouldProcess($Identity, 'Update mailbox auditing settings')) {
     $global:setMailboxExecutions++
-    if ($env:AA_TEST_MODE -eq 'Failure') {
-      throw 'fixture Set-Mailbox failure'
+    if ($env:AA_TEST_MODE -eq 'FirstFailure') { throw $global:fixtureFailure }
+    if ($env:AA_TEST_MODE -eq 'AppliedThenFailed' -and $global:setMailboxInvocations -eq 2) {
+      $mailbox = $global:fixtureMailboxes | Where-Object PrimarySmtpAddress -eq $Identity
+      $mailbox.AuditEnabled = $AuditEnabled
+      throw $global:fixtureFailure
     }
     [pscustomobject]@{ ResultIdentity = $Identity; SyntheticResult = 'offline Exchange stub' }
   }
@@ -227,22 +235,14 @@ switch ($env:AA_TEST_MODE) {
   'WhatIf' {
     & $env:AA_TEST_RUNBOOK -Organization 'fixture.example.invalid' -WhatIf
   }
-  'Success' {
-    & $env:AA_TEST_RUNBOOK -Organization 'fixture.example.invalid'
-  }
-  'Failure' {
+  default {
     try {
       & $env:AA_TEST_RUNBOOK -Organization 'fixture.example.invalid'
     }
     catch {
-      $runbookFailure = $_.Exception.Message
+      if (-not [object]::ReferenceEquals($_.Exception, $global:fixtureFailure)) { throw }
+      $originalFailurePropagated = $true
     }
-    if ($runbookFailure -ne 'fixture Set-Mailbox failure') {
-      throw 'The runbook did not propagate the setter failure.'
-    }
-  }
-  default {
-    throw "Unexpected runbook test mode: $env:AA_TEST_MODE"
   }
 }
 
@@ -250,15 +250,21 @@ $summary = [pscustomobject]@{
   Mode = $env:AA_TEST_MODE
   SetMailboxInvocations = $global:setMailboxInvocations
   SetMailboxExecutions = $global:setMailboxExecutions
+  SimulatedChanges = @($global:fixtureMailboxes | Where-Object AuditEnabled).Count
+  InventoryCalls = $global:inventoryCalls
   LookupCalls = $global:lookupCalls
   DisconnectCalls = $global:disconnectCalls
-  RunbookFailure = $runbookFailure
+  OriginalFailurePropagated = $originalFailurePropagated
 }
 Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
 '@
 
     function Invoke-RunbookHarness {
-      param([Parameter(Mandatory)][ValidateSet('NativeWhatIfProbe', 'WhatIf', 'Success', 'Failure')][string]$Mode)
+      param(
+        [Parameter(Mandatory)]
+        [ValidateSet('NativeWhatIfProbe', 'WhatIf', 'Empty', 'AllReturned', 'FirstFailure', 'AppliedThenFailed', 'LookupFailure')]
+        [string]$Mode
+      )
 
       $previousRunbookPath = $env:AA_TEST_RUNBOOK
       $previousMode = $env:AA_TEST_MODE
@@ -317,44 +323,45 @@ Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
     $summaryLine = @($result.StdOut -split '\r?\n' | Where-Object { $_ -like 'FIXTURE_SUMMARY=*' } | Select-Object -Last 1)
 
     $result.ExitCode | Should -Be 0 -Because $combinedOutput
-    $result.StdOut | Should -Match 'WhatIf preview identified 2 user mailboxes\.'
+    $result.StdOut | Should -Match 'WhatIf preview identified 3 user mailboxes\.'
     $result.StdOut | Should -Match 'No Set-Mailbox calls were made; server-side update validation was not performed\.'
     $summaryLine.Count | Should -Be 1 -Because $combinedOutput
     $summary = ($summaryLine[0] -replace '^FIXTURE_SUMMARY=', '') | ConvertFrom-Json
     $summary.SetMailboxInvocations | Should -Be 0
     $summary.SetMailboxExecutions | Should -Be 0
+    $summary.InventoryCalls | Should -Be 1
+    $summary.LookupCalls | Should -Be 0
     $summary.DisconnectCalls | Should -Be 1
-    $combinedOutput | Should -Not -Match 'What if:|private\.(one|two)@example\.invalid|ResultIdentity|SyntheticResult'
+    $combinedOutput | Should -Not -Match 'What if:|private\..+@example\.invalid|ResultIdentity|SyntheticResult|Set-Mailbox invocation summary'
   }
 
-  It 'suppresses successful setter return objects in normal mode' {
-    $result = Invoke-RunbookHarness -Mode Success
-    $combinedOutput = $result.StdOut + [Environment]::NewLine + $result.StdErr
-    $summaryLine = @($result.StdOut -split '\r?\n' | Where-Object { $_ -like 'FIXTURE_SUMMARY=*' } | Select-Object -Last 1)
-
-    $result.ExitCode | Should -Be 0 -Because $combinedOutput
-    $result.StdOut | Should -Match 'Completed auditing configuration for 2 user mailboxes\.'
-    $summaryLine.Count | Should -Be 1 -Because $combinedOutput
-    $summary = ($summaryLine[0] -replace '^FIXTURE_SUMMARY=', '') | ConvertFrom-Json
-    $summary.SetMailboxInvocations | Should -Be 2
-    $summary.SetMailboxExecutions | Should -Be 2
-    $summary.DisconnectCalls | Should -Be 1
-    $combinedOutput | Should -Not -Match 'private\.(one|two)@example\.invalid|ResultIdentity|SyntheticResult'
-  }
-
-  It 'preserves setter failures and disconnects in normal mode' {
-    $result = Invoke-RunbookHarness -Mode Failure
+  It 'reports bounded invocation outcomes for <Mode>' -ForEach @(
+    @{ Mode = 'Empty'; Matched = 0; Attempted = 0; Returned = 0; Unresolved = 0; Unattempted = 0; Changed = 0; Lookups = 0; Throws = $false }
+    @{ Mode = 'AllReturned'; Matched = 3; Attempted = 3; Returned = 3; Unresolved = 0; Unattempted = 0; Changed = 0; Lookups = 1; Throws = $false }
+    @{ Mode = 'FirstFailure'; Matched = 3; Attempted = 1; Returned = 0; Unresolved = 1; Unattempted = 2; Changed = 0; Lookups = 1; Throws = $true }
+    @{ Mode = 'AppliedThenFailed'; Matched = 3; Attempted = 2; Returned = 1; Unresolved = 1; Unattempted = 1; Changed = 1; Lookups = 1; Throws = $true }
+    @{ Mode = 'LookupFailure'; Matched = 3; Attempted = 0; Returned = 0; Unresolved = 0; Unattempted = 3; Changed = 0; Lookups = 1; Throws = $true }
+  ) {
+    $result = Invoke-RunbookHarness -Mode $Mode
     $combinedOutput = $result.StdOut + [Environment]::NewLine + $result.StdErr
     $summaryLine = @($result.StdOut -split '\r?\n' | Where-Object { $_ -like 'FIXTURE_SUMMARY=*' } | Select-Object -Last 1)
 
     $result.ExitCode | Should -Be 0 -Because $combinedOutput
     $summaryLine.Count | Should -Be 1 -Because $combinedOutput
     $summary = ($summaryLine[0] -replace '^FIXTURE_SUMMARY=', '') | ConvertFrom-Json
-    $summary.SetMailboxInvocations | Should -Be 1
-    $summary.SetMailboxExecutions | Should -Be 1
+    $summary.SetMailboxInvocations | Should -Be $Attempted
+    $summary.SetMailboxExecutions | Should -Be $Attempted
+    $summary.SimulatedChanges | Should -Be $Changed
+    $summary.InventoryCalls | Should -Be 1
+    $summary.LookupCalls | Should -Be $Lookups
     $summary.DisconnectCalls | Should -Be 1
-    $summary.RunbookFailure | Should -BeExactly 'fixture Set-Mailbox failure'
-    $combinedOutput | Should -Not -Match 'private\.(one|two)@example\.invalid'
+    $summary.OriginalFailurePropagated | Should -Be $Throws
+    $combinedOutput | Should -Not -Match 'private\..+@example\.invalid|fixture provider failure|ResultIdentity|SyntheticResult'
+
+    $outcomes = @($result.StdOut -split '\r?\n' | Where-Object { $_ -like 'Set-Mailbox invocation summary*' })
+    $outcomes.Count | Should -Be 1 -Because $combinedOutput
+    $outcomes[0] | Should -BeExactly "Set-Mailbox invocation summary (matched=$Matched, attempted=$Attempted, returned=$Returned, unresolved=$Unresolved, unattempted=$Unattempted). Mailbox configuration was not verified."
+    $combinedOutput | Should -Not -Match 'Completed auditing configuration'
   }
 }
 

@@ -9,6 +9,10 @@ the matching mailbox count. It does not call Set-Mailbox or validate whether
 Exchange will accept the server-side updates. Optional retention telemetry is
 read and emitted only when operational alerts are explicitly enabled and the
 run is not a WhatIf preview.
+
+After a normal run inventories mailboxes, it reports aggregate Set-Mailbox
+invocation outcomes. A normal return measures command execution only.
+Use separate configuration validation to check the observed mailbox settings.
 #>
 [CmdletBinding()]
 param(
@@ -132,26 +136,36 @@ try {
   else {
     Write-Output "Processing $($mailboxes.Count) user mailboxes."
 
-    if ($mailboxes.Count -gt 0) {
-      Get-Mailbox -Identity $mailboxes[0].PrimarySmtpAddress.ToString() | Out-Null
-    }
-
-    foreach ($mailbox in $mailboxes) {
-      $identity = $mailbox.PrimarySmtpAddress.ToString()
-
-      $setMailboxParams = @{
-        Identity        = $identity
-        AuditEnabled    = $true
-        AuditLogAgeLimit = 365
-        AuditAdmin      = @{ add = $auditAdminActions }
-        AuditDelegate   = @{ add = $auditDelegateActions }
-        AuditOwner      = @{ add = $auditOwnerActions }
+    $attempted = 0
+    $returned = 0
+    try {
+      if ($mailboxes.Count -gt 0) {
+        Get-Mailbox -Identity $mailboxes[0].PrimarySmtpAddress.ToString() | Out-Null
       }
 
-      Set-Mailbox @setMailboxParams | Out-Null
-    }
+      foreach ($mailbox in $mailboxes) {
+        $identity = $mailbox.PrimarySmtpAddress.ToString()
 
-    Write-Output "Completed auditing configuration for $($mailboxes.Count) user mailboxes."
+        $setMailboxParams = @{
+          Identity        = $identity
+          AuditEnabled    = $true
+          AuditLogAgeLimit = 365
+          AuditAdmin      = @{ add = $auditAdminActions }
+          AuditDelegate   = @{ add = $auditDelegateActions }
+          AuditOwner      = @{ add = $auditOwnerActions }
+        }
+
+        $attempted++
+        Set-Mailbox @setMailboxParams | Out-Null
+        $returned++
+      }
+    }
+    finally {
+      $unresolved = $attempted - $returned
+      $unattempted = $mailboxes.Count - $attempted
+      Write-Output ("Set-Mailbox invocation summary (matched=$($mailboxes.Count), attempted=$attempted, " +
+        "returned=$returned, unresolved=$unresolved, unattempted=$unattempted). Mailbox configuration was not verified.")
+    }
   }
 }
 finally {
