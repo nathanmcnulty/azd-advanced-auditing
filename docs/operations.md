@@ -6,6 +6,15 @@ Review the managed-identity validation, remediation, and complete auditing-valid
 
 The validation runbooks report aggregate failure counts and do not include mailbox SMTP addresses or bypass identities in their own success or validation-failure messages. Treat job output as sensitive because diagnostics returned by Exchange can still contain identifiers.
 
+After a normal remediation run obtains its inventory, it reports one aggregate
+summary of matching mailboxes, attempted `Set-Mailbox` calls, normal command
+returns, unresolved attempts, and matching mailboxes left unattempted. A
+terminating setter error stops processing and leaves that attempt unresolved.
+Exchange may have applied the change before returning the error. The summary
+contains only counts, and the original error still propagates. Use the separate
+configuration validation runbook to check the settings it observes. Those settings
+may predate remediation or reflect a change by another actor.
+
 **Enable-AdvancedAuditing.ps1 -WhatIf** is a client-side inventory preview: it connects to Exchange, reads the matching mailbox list, and reports only its count. It skips **Set-Mailbox** entirely; it does not validate whether Exchange will accept the server-side updates or simulate those updates on the service.
 
 If Security & Compliance authentication is unavailable, the hook completes with an explicit degraded warning. Configure and validate the identified retention policy manually; mailbox remediation and validation failures remain deployment failures.
