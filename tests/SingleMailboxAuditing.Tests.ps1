@@ -64,6 +64,13 @@ BeforeAll {
 }
 
 Describe 'Single-mailbox auditing selector' {
+  It 'exposes one input parameter set for Azure Automation publication' {
+    $parameterSets = (Get-Command $script:runbook -ErrorAction Stop).ParameterSets
+    @($parameterSets).Count | Should -Be 1
+    $parameterSets[0].Parameters.Name | Should -Contain 'SingleMailbox'
+    $parameterSets[0].Parameters.Name | Should -Contain 'MailboxExchangeGuid'
+  }
+
   It 'fails before connecting for <Name>' -ForEach @(
     @{ Name = 'missing GUID'; Arguments = @{ SingleMailbox = $true } }
     @{ Name = 'GUID without opt-in'; Arguments = @{ MailboxExchangeGuid = '11111111-2222-4333-8444-555555555555' } }
