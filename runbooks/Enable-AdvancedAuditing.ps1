@@ -19,7 +19,7 @@ mailbox's -MailboxExchangeGuid. The lookup must return exactly one matching
 mailbox before an update can occur. Use -WhatIf to check targeting without a
 write.
 #>
-[CmdletBinding(DefaultParameterSetName = 'Inventory')]
+[CmdletBinding()]
 param(
   [Parameter(Mandatory = $false)]
   [string]$Organization = '',
@@ -30,17 +30,17 @@ param(
   [Parameter(Mandatory = $false)]
   [switch]$WhatIf,
 
-  [Parameter(ParameterSetName = 'SingleMailbox')]
   [switch]$SingleMailbox,
 
-  [Parameter(ParameterSetName = 'SingleMailbox')]
   [string]$MailboxExchangeGuid
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$isSingleMailbox = $PSCmdlet.ParameterSetName -eq 'SingleMailbox'
+# Azure Automation does not publish runbook parameter sets. An explicitly bound
+# selector input still opts into the guarded path, even when its value is empty.
+$isSingleMailbox = $PSBoundParameters.ContainsKey('SingleMailbox') -or $PSBoundParameters.ContainsKey('MailboxExchangeGuid')
 if ($isSingleMailbox) {
   if (-not $SingleMailbox.IsPresent -or $MailboxExchangeGuid -notmatch '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -or
       [guid]$MailboxExchangeGuid -eq [guid]::Empty) {

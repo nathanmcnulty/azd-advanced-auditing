@@ -74,6 +74,9 @@ the non-configurable `AttachmentAccess` action and distinguish a returned
 write invocation from verified mailbox state. The
 [single-mailbox selector](operations.md#single-mailbox-validation) provides a
 bounded path for a future retest. A successful preview verifies selection only.
+The selector checks explicitly bound inputs inside the runbook because Azure
+Automation's supported input properties do not include PowerShell parameter
+sets.
 
 References:
 
@@ -83,5 +86,6 @@ References:
 - [Filterable Exchange properties](https://learn.microsoft.com/powershell/exchange/filter-properties#exchangeguid)
 - [Exchange Online Admin API mailbox parameters](https://learn.microsoft.com/exchange/reference/admin-api-endpoints-mailbox)
 - [Azure Automation runbook runtimes](https://learn.microsoft.com/azure/automation/automation-runbook-types)
+- [Azure Automation runbook input parameters](https://learn.microsoft.com/azure/automation/runbook-input-parameters)
 - [Mailbox auditing](https://learn.microsoft.com/purview/audit-mailboxes)
 - [Audit log retention policies](https://learn.microsoft.com/purview/audit-log-retention-policies)
