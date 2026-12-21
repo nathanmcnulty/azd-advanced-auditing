@@ -63,9 +63,25 @@ completed four Exchange reads for the lab operator. Both Purview connection
 forms returned `UnAuthorized`, leaving retention unqueried. The managed-identity
 retest remains open.
 
+The supported write path uses the Automation account's managed identity with
+Exchange Online PowerShell and the existing Exchange permissions. Microsoft
+documents `Set-Mailbox` for changing mailbox audit actions. The public Exchange
+Online Admin API's mailbox endpoint limits `Set-Mailbox` to Send on Behalf
+delegation, so it cannot carry the audit parameters. The published
+ExchangeOnlineManagement 3.11.1 release notes do not identify a fix for
+`CmdletNeedsProxyException` on these audit updates. Existing changes exclude
+the non-configurable `AttachmentAccess` action and distinguish a returned
+write invocation from verified mailbox state. The
+[single-mailbox selector](operations.md#single-mailbox-validation) provides a
+bounded path for a future retest. A successful preview verifies selection only.
+
 References:
 
 - [Exchange Online PowerShell module requirements](https://learn.microsoft.com/powershell/exchange/exchange-online-powershell-v2)
+- [Exchange Online managed identity connection](https://learn.microsoft.com/powershell/exchange/connect-exo-powershell-managed-identity)
+- [ExchangeOnlineManagement 3.11.1 release notes](https://www.powershellgallery.com/packages/ExchangeOnlineManagement/3.11.1)
+- [Filterable Exchange properties](https://learn.microsoft.com/powershell/exchange/filter-properties#exchangeguid)
+- [Exchange Online Admin API mailbox parameters](https://learn.microsoft.com/exchange/reference/admin-api-endpoints-mailbox)
 - [Azure Automation runbook runtimes](https://learn.microsoft.com/azure/automation/automation-runbook-types)
 - [Mailbox auditing](https://learn.microsoft.com/purview/audit-mailboxes)
 - [Audit log retention policies](https://learn.microsoft.com/purview/audit-log-retention-policies)

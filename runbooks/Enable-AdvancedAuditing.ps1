@@ -13,8 +13,13 @@ run is not a WhatIf preview.
 After a normal run inventories mailboxes, it reports aggregate Set-Mailbox
 invocation outcomes. A normal return measures command execution only.
 Use separate configuration validation to check the observed mailbox settings.
+
+For a single-mailbox run, supply both -SingleMailbox and the intended user
+mailbox's -MailboxExchangeGuid. The lookup must return exactly one matching
+mailbox before an update can occur. Use -WhatIf to check targeting without a
+write.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Inventory')]
 param(
   [Parameter(Mandatory = $false)]
   [string]$Organization = '',
@@ -23,11 +28,26 @@ param(
   [bool]$OperationalAlertsEnabled = $false,
 
   [Parameter(Mandatory = $false)]
-  [switch]$WhatIf
+  [switch]$WhatIf,
+
+  [Parameter(ParameterSetName = 'SingleMailbox')]
+  [switch]$SingleMailbox,
+
+  [Parameter(ParameterSetName = 'SingleMailbox')]
+  [string]$MailboxExchangeGuid
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$isSingleMailbox = $PSCmdlet.ParameterSetName -eq 'SingleMailbox'
+if ($isSingleMailbox) {
+  if (-not $SingleMailbox.IsPresent -or $MailboxExchangeGuid -notmatch '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -or
+      [guid]$MailboxExchangeGuid -eq [guid]::Empty) {
+    throw 'Single-mailbox mode requires -SingleMailbox and a non-empty canonical -MailboxExchangeGuid.'
+  }
+  $targetExchangeGuid = [guid]$MailboxExchangeGuid
+}
 
 function ConvertTo-AuditRetentionSetupSignal {
   param([AllowNull()][string]$RawState, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
@@ -85,7 +105,9 @@ function Get-ExchangeOrganization {
 }
 
 $exchangeOrganization = Get-ExchangeOrganization -ConfiguredValue $Organization
-Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $OperationalAlertsEnabled -WhatIf:$WhatIf.IsPresent
+if (-not $isSingleMailbox) {
+  Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $OperationalAlertsEnabled -WhatIf:$WhatIf.IsPresent
+}
 $minimumExchangeOnlineManagementVersion = [version]'3.10.1'
 $exchangeOnlineManagementModule = Get-Module -ListAvailable -Name 'ExchangeOnlineManagement' |
   Where-Object { $_.Version -ge $minimumExchangeOnlineManagementVersion } |
@@ -128,7 +150,29 @@ $auditOwnerActions = @(
 try {
   Connect-ExchangeOnline -ManagedIdentity -Organization $exchangeOrganization -ShowBanner:$false | Out-Null
 
-  $mailboxes = @(Get-Mailbox -ResultSize Unlimited -Filter { RecipientType -eq "UserMailbox" -and RecipientTypeDetails -ne "DiscoveryMailbox" })
+  if ($isSingleMailbox) {
+    try {
+      $mailboxes = @(Get-Mailbox -ResultSize 2 -Filter "ExchangeGuid -eq '$targetExchangeGuid' -and RecipientTypeDetails -eq 'UserMailbox'" -ErrorAction Stop)
+    } catch {
+      throw 'Single-mailbox lookup failed.'
+    }
+
+    $selectionError = 'Single-mailbox lookup must return exactly one matching user mailbox with a valid directory GUID.'
+    if ($mailboxes.Count -ne 1 -or $null -eq $mailboxes[0]) { throw $selectionError }
+    $mailbox = $mailboxes[0]
+    $returnedExchangeGuid = [guid]::Empty
+    $directoryGuid = [guid]::Empty
+    if ($mailbox.PSObject.Properties['RecipientTypeDetails']?.Value -ne 'UserMailbox' -or
+        -not [guid]::TryParseExact([string]$mailbox.PSObject.Properties['ExchangeGuid']?.Value, 'D', [ref]$returnedExchangeGuid) -or
+        $returnedExchangeGuid -ne $targetExchangeGuid -or
+        -not [guid]::TryParseExact([string]$mailbox.PSObject.Properties['Guid']?.Value, 'D', [ref]$directoryGuid) -or
+        $directoryGuid -eq [guid]::Empty) {
+      throw $selectionError
+    }
+  }
+  else {
+    $mailboxes = @(Get-Mailbox -ResultSize Unlimited -Filter { RecipientType -eq "UserMailbox" -and RecipientTypeDetails -ne "DiscoveryMailbox" })
+  }
 
   if ($WhatIf.IsPresent) {
     Write-Output "WhatIf preview identified $($mailboxes.Count) user mailboxes. No Set-Mailbox calls were made; server-side update validation was not performed."
@@ -139,12 +183,12 @@ try {
     $attempted = 0
     $returned = 0
     try {
-      if ($mailboxes.Count -gt 0) {
+      if (-not $isSingleMailbox -and $mailboxes.Count -gt 0) {
         Get-Mailbox -Identity $mailboxes[0].PrimarySmtpAddress.ToString() | Out-Null
       }
 
       foreach ($mailbox in $mailboxes) {
-        $identity = $mailbox.PrimarySmtpAddress.ToString()
+        $identity = if ($isSingleMailbox) { $directoryGuid.ToString('D') } else { $mailbox.PrimarySmtpAddress.ToString() }
 
         $setMailboxParams = @{
           Identity        = $identity
@@ -156,7 +200,15 @@ try {
         }
 
         $attempted++
-        Set-Mailbox @setMailboxParams | Out-Null
+        try {
+          Set-Mailbox @setMailboxParams | Out-Null
+        } catch {
+          if (-not $isSingleMailbox) { throw }
+          if ($_.Exception.ToString() -match '\bCmdletNeedsProxyException\b') {
+            throw 'Single-mailbox audit update failed (CmdletNeedsProxyException).'
+          }
+          throw 'Single-mailbox audit update failed.'
+        }
         $returned++
       }
     }
