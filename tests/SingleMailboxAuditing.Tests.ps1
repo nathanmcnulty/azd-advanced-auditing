@@ -137,7 +137,7 @@ Describe 'Single-mailbox auditing selector' {
     $result.Calls.Writes[0].Identity | Should -Be $script:directoryGuid
     $result.Calls.Writes[0].Enabled | Should -BeTrue
     $result.Calls.Writes[0].Days | Should -Be 365
-    $result.Calls.Writes[0].Actions | Should -Be @(25, 21, 22)
+    $result.Calls.Writes[0].Actions | Should -Be @(22, 18, 19)
     $result.Calls.Disconnects | Should -Be 1
     $result.Calls.VariableReads | Should -Be 0
     $result.Output | Should -Match 'matched=1, attempted=1, returned=1, unresolved=0, unattempted=0'

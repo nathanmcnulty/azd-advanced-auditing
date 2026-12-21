@@ -52,6 +52,11 @@ properties. This does not verify that attachment-access events are generated,
 ingested, or retained, and does not establish a fix for the historical
 managed-identity `CmdletNeedsProxyException`.
 
+Remediation and validation use `UpdateFolderPermissions` for all three sign-in
+types. Microsoft groups folder-permission additions, modifications, and
+removals under that operation. Remediation preserves existing mailbox audit
+settings through additive updates. [Mailbox audit action reference](https://learn.microsoft.com/purview/audit-mailboxes#mailbox-actions-for-user-mailboxes-and-shared-mailboxes)
+
 ## Supported-platform retest
 
 An older environment validated Azure deployment, schedule timing, domain lookup, URI interpolation, job-schedule linkage, and Exchange role-group handling. Its PowerShell 7.4 runtime with ExchangeOnlineManagement 3.10.1 successfully connected through managed identity but failed `Set-Mailbox` with `CmdletNeedsProxyException`.
