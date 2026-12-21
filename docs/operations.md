@@ -17,6 +17,24 @@ may predate remediation or reflect a change by another actor.
 
 **Enable-AdvancedAuditing.ps1 -WhatIf** is a client-side inventory preview: it connects to Exchange, reads the matching mailbox list, and reports only its count. It skips **Set-Mailbox** entirely; it does not validate whether Exchange will accept the server-side updates or simulate those updates on the service.
 
+## Single-mailbox validation
+
+For a targeted preview, pass `SingleMailbox = $true`, `MailboxExchangeGuid`
+with the approved user mailbox's Exchange GUID in hyphenated form, and
+`WhatIf = $true` to the published `Enable-AdvancedAuditing` runbook. Keep
+`SingleMailbox = $true` in the job parameters even when testing a missing
+or invalid selector. Both selector parameters are required for single-mailbox
+mode. The runbook uses a bounded Exchange GUID filter and verifies the returned
+mailbox's type, Exchange GUID and directory GUID before proceeding. The
+Exchange GUID and directory GUID are separate properties.
+
+For a separately authorized write retest, keep the same selector and remove
+`WhatIf`. The runbook makes a single audit update using the verified directory
+GUID. Capture the original settings and independently read back the approved
+mailbox after the attempt, including after an uncertain failure. The job output
+reports counts and a fixed proxy-error classification without exposing the
+mailbox identifiers. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
+
 If Security & Compliance authentication is unavailable, the hook completes with an explicit degraded warning. Configure and validate the identified retention policy manually; mailbox remediation and validation failures remain deployment failures.
 
 Reruns reuse the prepared Automation account name and stable job-schedule identifier. Review current job output before repeating a failed tenant operation.
