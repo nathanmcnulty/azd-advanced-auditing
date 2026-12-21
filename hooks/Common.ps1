@@ -757,6 +757,10 @@ function Get-AutomationJobResourceName {
     [Parameter(Mandatory = $true)][string]$AutomationAccountName
   )
 
+  if ($Job.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+    throw 'Automation job response must be a single object.'
+  }
+
   $accountPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Automation/automationAccounts/$AutomationAccountName/jobs/"
   $namePattern = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
   $nameProperty = $Job.PSObject.Properties['name']
@@ -823,7 +827,10 @@ function Get-AutomationJobText {
   $properties = $Job.PSObject.Properties['properties']
   $sources = @($Job)
   if ($properties -and $null -ne $properties.Value) {
-    $sources += $properties.Value
+    if ($properties.Value.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+      throw 'Automation job properties must be an object.'
+    }
+    $sources += ,$properties.Value
   }
   foreach ($source in $sources) {
     $property = $source.PSObject.Properties[$Field]
@@ -861,7 +868,7 @@ function Wait-AutomationJob {
       --automation-account-name $AutomationAccountName `
       --name $JobName `
       --only-show-errors `
-      -o json | ConvertFrom-Json
+      -o json | ConvertFrom-Json -NoEnumerate
     if ($LASTEXITCODE -ne 0) {
       throw "Could not read Automation job '$JobName' in the selected account."
     }
@@ -872,11 +879,15 @@ function Wait-AutomationJob {
     }
 
     $status = Get-AutomationJobText -Job $job -Field 'status'
+    if ($status -and -not [regex]::IsMatch($status, '\A[A-Za-z][A-Za-z0-9]*\z')) {
+      throw 'Automation job status has an invalid format.'
+    }
 
     Write-Host "  Job $JobName status: $status"
 
-    if ($terminalStates -contains $status) {
-      if ($status -ne 'Completed') {
+    $isTerminal = $terminalStates.Where({ [string]::Equals($_, $status, [StringComparison]::OrdinalIgnoreCase) }, 'First').Count -gt 0
+    if ($isTerminal) {
+      if (-not [string]::Equals($status, 'Completed', [StringComparison]::OrdinalIgnoreCase)) {
         Write-AutomationJobStreams `
           -SubscriptionId $SubscriptionId `
           -ResourceGroupName $ResourceGroupName `
@@ -923,7 +934,7 @@ function Start-AutomationRunbookAndWait {
   }
 
   Assert-AuditAutomationWrite $HookContext $SubscriptionId $ResourceGroupName $AutomationAccountName $RunbookName
-  $job = & az @commandArgs | ConvertFrom-Json
+  $job = & az @commandArgs | ConvertFrom-Json -NoEnumerate
   if ($LASTEXITCODE -ne 0) { throw 'Could not start the selected Automation runbook.' }
 
   $jobName = Get-AutomationJobResourceName -Job $job -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName

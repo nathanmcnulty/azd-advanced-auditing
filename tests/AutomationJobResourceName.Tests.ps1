@@ -24,8 +24,8 @@ Describe 'Manual Automation job resource addressing' {
       $script:commands.Add([string[]]$args)
       switch ($args[0]) {
         'automation' {
-          if ($args[1] -eq 'runbook') { return ($script:created | ConvertTo-Json -Compress) }
-          return ($script:observed | ConvertTo-Json -Compress)
+          if ($args[1] -eq 'runbook') { return (ConvertTo-Json -InputObject $script:created -Compress) }
+          return (ConvertTo-Json -InputObject $script:observed -Depth 5 -Compress)
         }
         'rest' { return '{"value":[]}' }
         default { throw 'Unexpected Azure CLI command.' }
@@ -107,6 +107,33 @@ Describe 'Manual Automation job resource addressing' {
     $observed.status = @('Completed')
     { Start-AutomationRunbookAndWait @target } | Should -Throw '*status*not text*'
     $commands.Count | Should -Be 2
+  }
+
+  It 'rejects a lookalike Completed status before success' {
+    $observed.status = "Comple$([char]0x00ad)ted"
+    { Start-AutomationRunbookAndWait @target } | Should -Throw '*status*invalid format*'
+    $commands.Count | Should -Be 2
+  }
+
+  It 'rejects a properties array before accepting a nested Completed value' {
+    $observed.Remove('status')
+    $observed.properties = @(@{ status = 'Completed' })
+    { Start-AutomationRunbookAndWait @target } | Should -Throw '*properties must be an object*'
+    $commands.Count | Should -Be 2
+  }
+
+  It 'rejects an array-shaped <Stage> response' -ForEach @(
+    @{Stage='create'; Calls=1}
+    @{Stage='readback'; Calls=2}
+  ) {
+    if ($Stage -eq 'create') {
+      $script:created = @($script:created)
+    }
+    else {
+      $script:observed = @($script:observed)
+    }
+    { Start-AutomationRunbookAndWait @target } | Should -Throw '*must be a single object*'
+    $commands.Count | Should -Be $Calls
   }
 
   It 'rejects a substituted status readback without reading its streams' {
