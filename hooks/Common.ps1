@@ -762,21 +762,24 @@ function Get-AutomationJobResourceName {
   $nameProperty = $Job.PSObject.Properties['name']
   $idProperty = $Job.PSObject.Properties['id']
   $name = if ($nameProperty) { $nameProperty.Value }
+  if ($null -ne $name -and ($name -isnot [string] -or -not [regex]::IsMatch($name, "\A$namePattern\z"))) {
+    throw 'Automation job name must be a canonical GUID.'
+  }
   if ($idProperty -and $null -ne $idProperty.Value) {
-    if ($idProperty.Value -isnot [string]) {
-      throw 'Automation job resource ID is malformed.'
-    }
-    $match = [regex]::Match($idProperty.Value, ('\A' + [regex]::Escape($accountPath) + "($namePattern)\z"), [Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    if (-not $match.Success) {
+    $id = $idProperty.Value
+    if ($id -isnot [string] -or -not $id.StartsWith($accountPath, [StringComparison]::OrdinalIgnoreCase)) {
       throw 'Automation job resource ID is outside the selected account or malformed.'
     }
-    $resourceName = $match.Groups[1].Value
-    if ($null -ne $name -and ($name -isnot [string] -or $name -ine $resourceName)) {
+    $resourceName = $id.Substring($accountPath.Length)
+    if (-not [regex]::IsMatch($resourceName, "\A$namePattern\z")) {
+      throw 'Automation job resource ID does not end in an exact job GUID.'
+    }
+    if ($null -ne $name -and -not [string]::Equals($name, $resourceName, [StringComparison]::OrdinalIgnoreCase)) {
       throw 'Automation job name conflicts with its resource ID.'
     }
     $name = $resourceName
   }
-  if ($name -isnot [string] -or $name -notmatch "\A$namePattern\z") {
+  if ($null -eq $name) {
     throw 'Automation job response does not identify the job resource name.'
   }
   return $name
@@ -811,6 +814,32 @@ function Write-AutomationJobStreams {
   }
 }
 
+function Get-AutomationJobText {
+  param(
+    [Parameter(Mandatory = $true)]$Job,
+    [Parameter(Mandatory = $true)][ValidateSet('status', 'exception')][string]$Field
+  )
+
+  $properties = $Job.PSObject.Properties['properties']
+  $sources = @($Job)
+  if ($properties -and $null -ne $properties.Value) {
+    $sources += $properties.Value
+  }
+  foreach ($source in $sources) {
+    $property = $source.PSObject.Properties[$Field]
+    if (-not $property -or $null -eq $property.Value) {
+      continue
+    }
+    if ($property.Value -isnot [string]) {
+      throw "Automation job '$Field' is not text."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($property.Value)) {
+      return $property.Value
+    }
+  }
+  return ''
+}
+
 function Wait-AutomationJob {
   param(
     [Parameter(Mandatory = $true)][string]$SubscriptionId,
@@ -838,16 +867,11 @@ function Wait-AutomationJob {
     }
 
     $observedName = Get-AutomationJobResourceName -Job $job -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName
-    if ($observedName -ine $JobName) {
+    if (-not [string]::Equals($observedName, $JobName, [StringComparison]::OrdinalIgnoreCase)) {
       throw 'Automation job readback identifies a different job resource.'
     }
 
-    $properties = $job.PSObject.Properties['properties']
-    $statusProperty = $job.PSObject.Properties['status']
-    if (-not $statusProperty -and $properties -and $null -ne $properties.Value) {
-      $statusProperty = $properties.Value.PSObject.Properties['status']
-    }
-    $status = if ($statusProperty) { [string]$statusProperty.Value } else { '' }
+    $status = Get-AutomationJobText -Job $job -Field 'status'
 
     Write-Host "  Job $JobName status: $status"
 
@@ -859,12 +883,7 @@ function Wait-AutomationJob {
           -AutomationAccountName $AutomationAccountName `
           -JobName $JobName
 
-        $exceptionProperty = $job.PSObject.Properties['exception']
-        if (-not $exceptionProperty -and $properties -and $null -ne $properties.Value) {
-          $exceptionProperty = $properties.Value.PSObject.Properties['exception']
-        }
-        $exceptionMessage = if ($exceptionProperty) { [string]$exceptionProperty.Value } else { '' }
-
+        $exceptionMessage = Get-AutomationJobText -Job $job -Field 'exception'
         $detail = if ([string]::IsNullOrWhiteSpace($exceptionMessage)) { '' } else { " $exceptionMessage" }
         throw "Automation job '$JobName' finished with status '$status'.$detail"
       }

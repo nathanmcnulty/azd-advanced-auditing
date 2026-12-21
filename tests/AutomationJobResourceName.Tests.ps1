@@ -70,15 +70,43 @@ Describe 'Manual Automation job resource addressing' {
     @{Kind='foreign account'}
     @{Kind='conflicting child name'}
     @{Kind='array ID'}
+    @{Kind='ignorable name character'}
+    @{Kind='ignorable account character'}
   ) {
     switch ($Kind) {
       'provider only' { $created.Remove('id'); $created.Remove('name') }
       'foreign account' { $created.id = "$($accountPath.Replace('/fixture-account/', '/other-account/'))/$resourceName" }
       'conflicting child name' { $created.name = $providerGuid }
       'array ID' { $created.id = @($created.id) }
+      'ignorable name character' { $created.name = "$([char]0x00ad)$resourceName" }
+      'ignorable account character' { $created.id = $created.id.Replace('fixture-account', "fixture$([char]0x00ad)-account") }
     }
     { Start-AutomationRunbookAndWait @target } | Should -Throw '*Automation job*'
     $commands.Count | Should -Be 1
+  }
+
+  It 'uses nested status when top-level status is <Kind>' -ForEach @(
+    @{Kind='null';Value=$null}
+    @{Kind='blank';Value=' '}
+  ) {
+    $observed.status = $Value
+    $observed.properties = @{ status = 'Completed' }
+    (Start-AutomationRunbookAndWait @target).properties.status | Should -BeExactly 'Completed'
+    $commands.Count | Should -Be 2
+  }
+
+  It 'uses nested exception when top-level diagnostic is blank' {
+    $observed.status = 'Failed'
+    $observed.exception = ' '
+    $observed.properties = @{ status = 'Completed'; exception = 'Synthetic failure detail' }
+    { Start-AutomationRunbookAndWait @target } | Should -Throw '*Failed*Synthetic failure detail*'
+    $commands.Count | Should -Be 3
+  }
+
+  It 'rejects a non-scalar status readback without reading streams' {
+    $observed.status = @('Completed')
+    { Start-AutomationRunbookAndWait @target } | Should -Throw '*status*not text*'
+    $commands.Count | Should -Be 2
   }
 
   It 'rejects a substituted status readback without reading its streams' {
