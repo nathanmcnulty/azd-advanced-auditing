@@ -149,7 +149,8 @@ git rev-parse "refs/tags/${tag}^{commit}" > "$FIXTURE_ROOT/tag-after.txt"
 export GITHUB_OUTPUT="$FIXTURE_ROOT/bundle.outputs"
 bash --noprofile --norc "$FIXTURE_ROOT/bundle.sh"
 archive="$(sed -n 's/^path=//p' "$GITHUB_OUTPUT")"
-gzip -dc "$archive" | git get-tar-commit-id > "$FIXTURE_ROOT/archived-commit.txt"
+gzip -dc "$archive" > "$FIXTURE_ROOT/bundled.tar"
+git get-tar-commit-id < "$FIXTURE_ROOT/bundled.tar" > "$FIXTURE_ROOT/archived-commit.txt"
 tar -xOf "$archive" azd-advanced-auditing-v1.2.3/payload.txt > "$FIXTURE_ROOT/bundled-payload.txt"
 '@
             Set-Content (Join-Path $root 'fixture.sh') -Value ($fixture -replace "`r`n", "`n") -Encoding utf8NoBOM
