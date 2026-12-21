@@ -13,6 +13,8 @@ run is not a WhatIf preview.
 After a normal run inventories mailboxes, it reports aggregate Set-Mailbox
 invocation outcomes. A normal return measures command execution only.
 Use separate configuration validation to check the observed mailbox settings.
+Exchange failures report the failed operation and the known proxy class
+without emitting provider messages or mailbox identities.
 
 For a single-mailbox run, supply both -SingleMailbox and the intended user
 mailbox's -MailboxExchangeGuid. The lookup must return exactly one matching
@@ -147,12 +149,24 @@ $auditOwnerActions = @(
   'PreservedMailItemProactively'
 )
 
+# Hosted PowerShell can collect diagnostic streams even when their rendered output is redirected.
+$WarningPreference = 'SilentlyContinue'
+$VerbosePreference = 'SilentlyContinue'
+$DebugPreference = 'SilentlyContinue'
+$InformationPreference = 'Ignore'
+$ProgressPreference = 'SilentlyContinue'
+
+$processingCompleted = $false
 try {
-  Connect-ExchangeOnline -ManagedIdentity -Organization $exchangeOrganization -ShowBanner:$false | Out-Null
+  try {
+    Connect-ExchangeOnline -ManagedIdentity -Organization $exchangeOrganization -ShowBanner:$false *> $null
+  } catch {
+    throw 'Connect-ExchangeOnline failed.'
+  }
 
   if ($isSingleMailbox) {
     try {
-      $mailboxes = @(Get-Mailbox -ResultSize 2 -Filter "ExchangeGuid -eq '$targetExchangeGuid' -and RecipientTypeDetails -eq 'UserMailbox'" -ErrorAction Stop)
+      $mailboxes = @(Get-Mailbox -ResultSize 2 -Filter "ExchangeGuid -eq '$targetExchangeGuid' -and RecipientTypeDetails -eq 'UserMailbox'" -ErrorAction Stop 2>$null 3>$null 4>$null 5>$null 6>$null)
     } catch {
       throw 'Single-mailbox lookup failed.'
     }
@@ -171,7 +185,11 @@ try {
     }
   }
   else {
-    $mailboxes = @(Get-Mailbox -ResultSize Unlimited -Filter { RecipientType -eq "UserMailbox" -and RecipientTypeDetails -ne "DiscoveryMailbox" })
+    try {
+      $mailboxes = @(Get-Mailbox -ResultSize Unlimited -Filter { RecipientType -eq "UserMailbox" -and RecipientTypeDetails -ne "DiscoveryMailbox" } 2>$null 3>$null 4>$null 5>$null 6>$null)
+    } catch {
+      throw 'Get-Mailbox inventory failed.'
+    }
   }
 
   if ($WhatIf.IsPresent) {
@@ -184,7 +202,11 @@ try {
     $returned = 0
     try {
       if (-not $isSingleMailbox -and $mailboxes.Count -gt 0) {
-        Get-Mailbox -Identity $mailboxes[0].PrimarySmtpAddress.ToString() | Out-Null
+        try {
+          Get-Mailbox -Identity $mailboxes[0].PrimarySmtpAddress.ToString() *> $null
+        } catch {
+          throw 'Get-Mailbox preflight lookup failed.'
+        }
       }
 
       foreach ($mailbox in $mailboxes) {
@@ -201,13 +223,13 @@ try {
 
         $attempted++
         try {
-          Set-Mailbox @setMailboxParams | Out-Null
+          Set-Mailbox @setMailboxParams *> $null
         } catch {
-          if (-not $isSingleMailbox) { throw }
+          $message = if ($isSingleMailbox) { 'Single-mailbox audit update failed' } else { 'Set-Mailbox audit update failed' }
           if ($_.Exception.ToString() -match '\bCmdletNeedsProxyException\b') {
-            throw 'Single-mailbox audit update failed (CmdletNeedsProxyException).'
+            $message += ' (CmdletNeedsProxyException)'
           }
-          throw 'Single-mailbox audit update failed.'
+          throw "$message."
         }
         $returned++
       }
@@ -219,7 +241,13 @@ try {
         "returned=$returned, unresolved=$unresolved, unattempted=$unattempted). Mailbox configuration was not verified.")
     }
   }
+  $processingCompleted = $true
 }
 finally {
-  Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue
+  try {
+    Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue *> $null
+  } catch {
+    if ($processingCompleted) { throw 'Disconnect-ExchangeOnline failed.' }
+    Write-Warning 'Disconnect-ExchangeOnline failed.' -WarningAction Continue
+  }
 }
