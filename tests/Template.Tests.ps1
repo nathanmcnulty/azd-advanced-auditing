@@ -157,9 +157,18 @@ Describe 'Remediation runbook output privacy' {
     $script:runbookHarness = @'
 $ErrorActionPreference = 'Stop'
 $ConfirmPreference = 'None'
+$VerbosePreference = 'Continue'
+$DebugPreference = 'Continue'
+$InformationPreference = 'Continue'
 $global:fixtureMailboxes = if ($env:AA_TEST_MODE -ne 'Empty') {
   @('one', 'two', 'three') | ForEach-Object {
-    [pscustomobject]@{ PrimarySmtpAddress = "private.$_@example.invalid"; AuditEnabled = $false }
+    [pscustomobject]@{
+      PrimarySmtpAddress = "private.$_@example.invalid"
+      AuditEnabled = $false
+      ExchangeGuid = '11111111-2222-4333-8444-555555555555'
+      Guid = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+      RecipientTypeDetails = 'UserMailbox'
+    }
   }
 }
 $global:setMailboxInvocations = 0
@@ -168,7 +177,20 @@ $global:inventoryCalls = 0
 $global:lookupCalls = 0
 $global:disconnectCalls = 0
 $global:fixtureFailure = [InvalidOperationException]::new('fixture provider failure with private.two@example.invalid')
-$originalFailurePropagated = $false
+$terminalError = $null
+$terminalException = $null
+
+function Write-FixtureProviderStreams {
+  $message = 'provider output for private.two@example.invalid'
+  Write-Output $message
+  Write-Error $message -ErrorAction Continue
+  Write-Warning $message
+  Write-Verbose $message
+  Write-Debug $message
+  Write-Information $message
+  Write-Host $message
+  Write-Progress -Activity $message
+}
 
 function Get-Module {
   [CmdletBinding()]
@@ -188,16 +210,22 @@ function Connect-ExchangeOnline {
   if (-not $ManagedIdentity.IsPresent -or $Organization -ne 'fixture.example.invalid') {
     throw 'Unexpected Exchange connection arguments.'
   }
+  if ($env:AA_TEST_MODE -eq 'ConnectFailure') {
+    Write-FixtureProviderStreams
+    throw $global:fixtureFailure
+  }
 }
 function Get-Mailbox {
   [CmdletBinding()]
-  param([string]$Identity, [string]$ResultSize, [scriptblock]$Filter)
+  param([string]$Identity, [string]$ResultSize, [string]$Filter)
   if ($PSBoundParameters.ContainsKey('Identity')) {
     $global:lookupCalls++
     if ($env:AA_TEST_MODE -eq 'LookupFailure') { throw $global:fixtureFailure }
     return $global:fixtureMailboxes[0]
   }
   $global:inventoryCalls++
+  if ($env:AA_TEST_MODE -eq 'InventoryFailure') { throw $global:fixtureFailure }
+  if ($ResultSize -eq '2') { return $global:fixtureMailboxes[0] }
   return $global:fixtureMailboxes
 }
 function Set-Mailbox {
@@ -213,6 +241,12 @@ function Set-Mailbox {
   $global:setMailboxInvocations++
   if ($PSCmdlet.ShouldProcess($Identity, 'Update mailbox auditing settings')) {
     $global:setMailboxExecutions++
+    if ($env:AA_TEST_MODE -in 'ProxyDefault', 'ProxySingle') {
+      Write-FixtureProviderStreams
+      $inner = [InvalidOperationException]::new('CmdletNeedsProxyException for private.two@example.invalid')
+      throw [InvalidOperationException]::new('Exchange rejected private.two@example.invalid', $inner)
+    }
+    if ($env:AA_TEST_MODE -eq 'UpdateAndDisconnectFailure') { throw $global:fixtureFailure }
     if ($env:AA_TEST_MODE -eq 'FirstFailure') { throw $global:fixtureFailure }
     if ($env:AA_TEST_MODE -eq 'AppliedThenFailed' -and $global:setMailboxInvocations -eq 2) {
       $mailbox = $global:fixtureMailboxes | Where-Object PrimarySmtpAddress -eq $Identity
@@ -226,9 +260,16 @@ function Disconnect-ExchangeOnline {
   [CmdletBinding()]
   param([switch]$Confirm)
   $global:disconnectCalls++
+  if ($env:AA_TEST_MODE -in 'DisconnectFailure', 'UpdateAndDisconnectFailure') {
+    Write-FixtureProviderStreams
+    throw $global:fixtureFailure
+  }
 }
 
 switch ($env:AA_TEST_MODE) {
+  'ProviderStreamProbe' {
+    Write-FixtureProviderStreams
+  }
   'NativeWhatIfProbe' {
     Set-Mailbox -Identity $global:fixtureMailboxes[0].PrimarySmtpAddress -WhatIf
   }
@@ -237,11 +278,16 @@ switch ($env:AA_TEST_MODE) {
   }
   default {
     try {
-      & $env:AA_TEST_RUNBOOK -Organization 'fixture.example.invalid'
+      $runbookArguments = @{ Organization = 'fixture.example.invalid' }
+      if ($env:AA_TEST_MODE -eq 'ProxySingle') {
+        $runbookArguments.SingleMailbox = $true
+        $runbookArguments.MailboxExchangeGuid = $global:fixtureMailboxes[0].ExchangeGuid
+      }
+      & $env:AA_TEST_RUNBOOK @runbookArguments
     }
     catch {
-      if (-not [object]::ReferenceEquals($_.Exception, $global:fixtureFailure)) { throw }
-      $originalFailurePropagated = $true
+      $terminalError = $_.Exception.Message
+      $terminalException = $_.Exception.ToString()
     }
   }
 }
@@ -254,7 +300,8 @@ $summary = [pscustomobject]@{
   InventoryCalls = $global:inventoryCalls
   LookupCalls = $global:lookupCalls
   DisconnectCalls = $global:disconnectCalls
-  OriginalFailurePropagated = $originalFailurePropagated
+  TerminalError = $terminalError
+  TerminalException = $terminalException
 }
 Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
 '@
@@ -262,8 +309,10 @@ Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
     function Invoke-RunbookHarness {
       param(
         [Parameter(Mandatory)]
-        [ValidateSet('NativeWhatIfProbe', 'WhatIf', 'Empty', 'AllReturned', 'FirstFailure', 'AppliedThenFailed', 'LookupFailure')]
-        [string]$Mode
+        [ValidateSet('NativeWhatIfProbe', 'WhatIf', 'Empty', 'AllReturned', 'FirstFailure', 'AppliedThenFailed', 'LookupFailure',
+          'ProviderStreamProbe', 'ProxyDefault', 'ProxySingle', 'ConnectFailure', 'InventoryFailure', 'DisconnectFailure', 'UpdateAndDisconnectFailure')]
+        [string]$Mode,
+        [switch]$CaptureStreams
       )
 
       $previousRunbookPath = $env:AA_TEST_RUNBOOK
@@ -271,6 +320,25 @@ Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
       try {
         $env:AA_TEST_RUNBOOK = $script:runbookPath
         $env:AA_TEST_MODE = $Mode
+        if ($CaptureStreams) {
+          $powershell = [powershell]::Create()
+          try {
+            $null = $powershell.AddScript($script:runbookHarness)
+            $output = @($powershell.Invoke())
+            return [ordered]@{
+              Output = $output -join "`n"
+              Error = @($powershell.Streams.Error | ForEach-Object { $_.ToString() }) -join "`n"
+              Warning = @($powershell.Streams.Warning | ForEach-Object Message) -join "`n"
+              Verbose = @($powershell.Streams.Verbose | ForEach-Object Message) -join "`n"
+              Debug = @($powershell.Streams.Debug | ForEach-Object Message) -join "`n"
+              Information = @($powershell.Streams.Information | ForEach-Object MessageData) -join "`n"
+              Progress = @($powershell.Streams.Progress | ForEach-Object Activity) -join "`n"
+            }
+          }
+          finally {
+            $powershell.Dispose()
+          }
+        }
         $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script:runbookHarness))
         $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Get-Command pwsh -ErrorAction Stop).Source)
         $startInfo.UseShellExecute = $false
@@ -355,13 +423,50 @@ Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
     $summary.InventoryCalls | Should -Be 1
     $summary.LookupCalls | Should -Be $Lookups
     $summary.DisconnectCalls | Should -Be 1
-    $summary.OriginalFailurePropagated | Should -Be $Throws
+    (-not [string]::IsNullOrEmpty($summary.TerminalError)) | Should -Be $Throws
     $combinedOutput | Should -Not -Match 'private\..+@example\.invalid|fixture provider failure|ResultIdentity|SyntheticResult'
 
     $outcomes = @($result.StdOut -split '\r?\n' | Where-Object { $_ -like 'Set-Mailbox invocation summary*' })
     $outcomes.Count | Should -Be 1 -Because $combinedOutput
     $outcomes[0] | Should -BeExactly "Set-Mailbox invocation summary (matched=$Matched, attempted=$Attempted, returned=$Returned, unresolved=$Unresolved, unattempted=$Unattempted). Mailbox configuration was not verified."
     $combinedOutput | Should -Not -Match 'Completed auditing configuration'
+  }
+
+  It 'observes the synthetic provider marker on each PowerShell stream in the control' {
+    $streams = Invoke-RunbookHarness -Mode ProviderStreamProbe -CaptureStreams
+    foreach ($name in $streams.Keys) {
+      $streams[$name] | Should -Match 'private\.two@example\.invalid' -Because "the fixture must exercise the $name stream"
+    }
+  }
+
+  It 'sanitizes <Mode> across PowerShell streams while retaining terminating failure and cleanup' -ForEach @(
+    @{ Mode = 'ProxyDefault'; ErrorText = 'Set-Mailbox audit update failed (CmdletNeedsProxyException).'; Matched = 3; Attempted = 1; Returned = 0; Unresolved = 1; Unattempted = 2 }
+    @{ Mode = 'ProxySingle'; ErrorText = 'Single-mailbox audit update failed (CmdletNeedsProxyException).'; Matched = 1; Attempted = 1; Returned = 0; Unresolved = 1; Unattempted = 0 }
+    @{ Mode = 'ConnectFailure'; ErrorText = 'Connect-ExchangeOnline failed.'; Matched = $null; Attempted = 0 }
+    @{ Mode = 'InventoryFailure'; ErrorText = 'Get-Mailbox inventory failed.'; Matched = $null; Attempted = 0 }
+    @{ Mode = 'DisconnectFailure'; ErrorText = 'Disconnect-ExchangeOnline failed.'; Matched = 3; Attempted = 3; Returned = 3; Unresolved = 0; Unattempted = 0 }
+    @{ Mode = 'UpdateAndDisconnectFailure'; ErrorText = 'Set-Mailbox audit update failed.'; Matched = 3; Attempted = 1; Returned = 0; Unresolved = 1; Unattempted = 2 }
+  ) {
+    $streams = Invoke-RunbookHarness -Mode $Mode -CaptureStreams
+    foreach ($name in $streams.Keys) {
+      $streams[$name] | Should -Not -Match 'private\..+@example\.invalid' -Because "$name must exclude the provider marker"
+    }
+    $summary = ($streams.Output -split '\r?\n' | Where-Object { $_ -like 'FIXTURE_SUMMARY=*' }) -replace '^FIXTURE_SUMMARY=', '' |
+      ConvertFrom-Json -ErrorAction Stop
+    $summary.TerminalError | Should -BeExactly $ErrorText
+    $summary.SetMailboxInvocations | Should -Be $Attempted
+    $summary.SetMailboxExecutions | Should -Be $Attempted
+    $summary.DisconnectCalls | Should -Be 1
+    if ($null -eq $Matched) {
+      $streams.Output | Should -Not -Match 'Set-Mailbox invocation summary'
+    }
+    else {
+      $outcome = "Set-Mailbox invocation summary (matched=$Matched, attempted=$Attempted, returned=$Returned, unresolved=$Unresolved, unattempted=$Unattempted). Mailbox configuration was not verified."
+      @($streams.Output -split '\r?\n' | Where-Object { $_ -like 'Set-Mailbox invocation summary*' }) | Should -Be @($outcome)
+    }
+    if ($Mode -eq 'UpdateAndDisconnectFailure') {
+      $streams.Warning | Should -BeExactly 'Disconnect-ExchangeOnline failed.'
+    }
   }
 }
 
