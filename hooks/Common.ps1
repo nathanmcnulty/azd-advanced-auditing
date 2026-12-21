@@ -749,15 +749,48 @@ function Publish-AutomationRunbookContent {
   }
 }
 
+function Get-AutomationJobResourceName {
+  param(
+    [Parameter(Mandatory = $true)]$Job,
+    [Parameter(Mandatory = $true)][string]$SubscriptionId,
+    [Parameter(Mandatory = $true)][string]$ResourceGroupName,
+    [Parameter(Mandatory = $true)][string]$AutomationAccountName
+  )
+
+  $accountPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.Automation/automationAccounts/$AutomationAccountName/jobs/"
+  $namePattern = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+  $nameProperty = $Job.PSObject.Properties['name']
+  $idProperty = $Job.PSObject.Properties['id']
+  $name = if ($nameProperty) { $nameProperty.Value }
+  if ($idProperty -and $null -ne $idProperty.Value) {
+    if ($idProperty.Value -isnot [string]) {
+      throw 'Automation job resource ID is malformed.'
+    }
+    $match = [regex]::Match($idProperty.Value, ('\A' + [regex]::Escape($accountPath) + "($namePattern)\z"), [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $match.Success) {
+      throw 'Automation job resource ID is outside the selected account or malformed.'
+    }
+    $resourceName = $match.Groups[1].Value
+    if ($null -ne $name -and ($name -isnot [string] -or $name -ine $resourceName)) {
+      throw 'Automation job name conflicts with its resource ID.'
+    }
+    $name = $resourceName
+  }
+  if ($name -isnot [string] -or $name -notmatch "\A$namePattern\z") {
+    throw 'Automation job response does not identify the job resource name.'
+  }
+  return $name
+}
+
 function Write-AutomationJobStreams {
   param(
     [Parameter(Mandatory = $true)][string]$SubscriptionId,
     [Parameter(Mandatory = $true)][string]$ResourceGroupName,
     [Parameter(Mandatory = $true)][string]$AutomationAccountName,
-    [Parameter(Mandatory = $true)][string]$JobId
+    [Parameter(Mandatory = $true)][string]$JobName
   )
 
-  $streamsUri = ('https://management.azure.com/subscriptions/{0}/resourceGroups/{1}/providers/Microsoft.Automation/automationAccounts/{2}/jobs/{3}/streams?api-version=2023-11-01' -f $SubscriptionId, $ResourceGroupName, $AutomationAccountName, $JobId)
+  $streamsUri = ('https://management.azure.com/subscriptions/{0}/resourceGroups/{1}/providers/Microsoft.Automation/automationAccounts/{2}/jobs/{3}/streams?api-version=2023-11-01' -f $SubscriptionId, $ResourceGroupName, $AutomationAccountName, $JobName)
 
   try {
     $streamResponse = & az rest --method GET --uri $streamsUri --only-show-errors -o json | ConvertFrom-Json
@@ -774,7 +807,7 @@ function Write-AutomationJobStreams {
     }
   }
   catch {
-    Write-Warning "Could not retrieve output streams for Automation job '$JobId': $($_.Exception.Message)"
+    Write-Warning "Could not retrieve output streams for Automation job '$JobName': $($_.Exception.Message)"
   }
 }
 
@@ -783,7 +816,7 @@ function Wait-AutomationJob {
     [Parameter(Mandatory = $true)][string]$SubscriptionId,
     [Parameter(Mandatory = $true)][string]$ResourceGroupName,
     [Parameter(Mandatory = $true)][string]$AutomationAccountName,
-    [Parameter(Mandatory = $true)][string]$JobId,
+    [Parameter(Mandatory = $true)][string]$JobName,
     [Parameter(Mandatory = $false)][int]$TimeoutSeconds = 900
   )
 
@@ -797,19 +830,26 @@ function Wait-AutomationJob {
       --subscription $SubscriptionId `
       --resource-group $ResourceGroupName `
       --automation-account-name $AutomationAccountName `
-      --name $JobId `
+      --name $JobName `
       --only-show-errors `
       -o json | ConvertFrom-Json
-
-    $status = ''
-    if ($job.status) {
-      $status = [string]$job.status
-    }
-    elseif ($job.properties -and $job.properties.status) {
-      $status = [string]$job.properties.status
+    if ($LASTEXITCODE -ne 0) {
+      throw "Could not read Automation job '$JobName' in the selected account."
     }
 
-    Write-Host "  Job $JobId status: $status"
+    $observedName = Get-AutomationJobResourceName -Job $job -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName
+    if ($observedName -ine $JobName) {
+      throw 'Automation job readback identifies a different job resource.'
+    }
+
+    $properties = $job.PSObject.Properties['properties']
+    $statusProperty = $job.PSObject.Properties['status']
+    if (-not $statusProperty -and $properties -and $null -ne $properties.Value) {
+      $statusProperty = $properties.Value.PSObject.Properties['status']
+    }
+    $status = if ($statusProperty) { [string]$statusProperty.Value } else { '' }
+
+    Write-Host "  Job $JobName status: $status"
 
     if ($terminalStates -contains $status) {
       if ($status -ne 'Completed') {
@@ -817,25 +857,23 @@ function Wait-AutomationJob {
           -SubscriptionId $SubscriptionId `
           -ResourceGroupName $ResourceGroupName `
           -AutomationAccountName $AutomationAccountName `
-          -JobId $JobId
+          -JobName $JobName
 
-        $exceptionMessage = ''
-        if ($job.exception) {
-          $exceptionMessage = [string]$job.exception
+        $exceptionProperty = $job.PSObject.Properties['exception']
+        if (-not $exceptionProperty -and $properties -and $null -ne $properties.Value) {
+          $exceptionProperty = $properties.Value.PSObject.Properties['exception']
         }
-        elseif ($job.properties -and $job.properties.exception) {
-          $exceptionMessage = [string]$job.properties.exception
-        }
+        $exceptionMessage = if ($exceptionProperty) { [string]$exceptionProperty.Value } else { '' }
 
         $detail = if ([string]::IsNullOrWhiteSpace($exceptionMessage)) { '' } else { " $exceptionMessage" }
-        throw "Automation job '$JobId' finished with status '$status'.$detail"
+        throw "Automation job '$JobName' finished with status '$status'.$detail"
       }
 
       return $job
     }
   } while ((Get-Date) -lt $deadline)
 
-  throw "Timed out waiting for automation job '$JobId' to complete."
+  throw "Timed out waiting for automation job '$JobName' to complete."
 }
 
 function Start-AutomationRunbookAndWait {
@@ -869,20 +907,6 @@ function Start-AutomationRunbookAndWait {
   $job = & az @commandArgs | ConvertFrom-Json
   if ($LASTEXITCODE -ne 0) { throw 'Could not start the selected Automation runbook.' }
 
-  $jobId = ''
-  if ($job.jobId) {
-    $jobId = [string]$job.jobId
-  }
-  elseif ($job.id) {
-    $jobId = [string]$job.id
-  }
-  elseif ($job.name) {
-    $jobId = [string]$job.name
-  }
-
-  if ([string]::IsNullOrWhiteSpace($jobId)) {
-    throw "Could not determine job id when starting runbook '$RunbookName'."
-  }
-
-  return (Wait-AutomationJob -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName -JobId $jobId)
+  $jobName = Get-AutomationJobResourceName -Job $job -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName
+  return (Wait-AutomationJob -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName -JobName $jobName)
 }
