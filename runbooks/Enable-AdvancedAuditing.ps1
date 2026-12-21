@@ -126,7 +126,6 @@ Write-Output "Using ExchangeOnlineManagement $($exchangeOnlineManagementModule.V
 $auditAdminActions = @(
   'Update', 'Copy', 'Move', 'MoveToDeletedItems', 'SoftDelete', 'HardDelete', 'FolderBind',
   'SendAs', 'SendOnBehalf', 'MessageBind', 'Create', 'UpdateFolderPermissions',
-  'AddFolderPermissions', 'ModifyFolderPermissions', 'RemoveFolderPermissions',
   'UpdateInboxRules', 'UpdateCalendarDelegation', 'RecordDelete', 'ApplyRecord',
   'MailItemsAccessed', 'UpdateComplianceTag', 'Send',
   'PriorityCleanupDelete', 'ApplyPriorityCleanup', 'PreservedMailItemProactively'
@@ -134,16 +133,14 @@ $auditAdminActions = @(
 
 $auditDelegateActions = @(
   'Update', 'Move', 'MoveToDeletedItems', 'SoftDelete', 'HardDelete', 'FolderBind',
-  'SendAs', 'SendOnBehalf', 'Create', 'UpdateFolderPermissions', 'AddFolderPermissions',
-  'ModifyFolderPermissions', 'RemoveFolderPermissions', 'UpdateInboxRules', 'RecordDelete',
+  'SendAs', 'SendOnBehalf', 'Create', 'UpdateFolderPermissions', 'UpdateInboxRules', 'RecordDelete',
   'ApplyRecord', 'MailItemsAccessed', 'UpdateComplianceTag',
   'PriorityCleanupDelete', 'ApplyPriorityCleanup', 'PreservedMailItemProactively'
 )
 
 $auditOwnerActions = @(
   'Update', 'Move', 'MoveToDeletedItems', 'SoftDelete', 'HardDelete', 'Create', 'MailboxLogin',
-  'UpdateFolderPermissions', 'AddFolderPermissions', 'ModifyFolderPermissions',
-  'RemoveFolderPermissions', 'UpdateInboxRules', 'UpdateCalendarDelegation', 'RecordDelete',
+  'UpdateFolderPermissions', 'UpdateInboxRules', 'UpdateCalendarDelegation', 'RecordDelete',
   'ApplyRecord', 'MailItemsAccessed', 'UpdateComplianceTag', 'Send', 'SearchQueryInitiated',
   'PriorityCleanupDelete', 'ApplyPriorityCleanup',
   'PreservedMailItemProactively'
