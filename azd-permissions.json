@@ -15,7 +15,7 @@
         },
         {
           "path": "hooks/Common.ps1",
-          "sha256": "f175a40be4b871530d4b8bb43a6770494175d0dc8c88be8fb2ac030a7e7e0fde"
+          "sha256": "33df6b3d4ffa93943b6614ad68e802438aff9248bccd75be75a73a51bb2b2840"
         }
       ],
       "feature": "baseline-deployment",
