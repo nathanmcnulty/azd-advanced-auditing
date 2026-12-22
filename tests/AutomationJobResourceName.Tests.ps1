@@ -16,18 +16,27 @@ Describe 'Manual Automation job resource addressing' {
   BeforeEach {
     $script:created = @{ id = "$accountPath/$resourceName"; name = $resourceName; jobId = $providerGuid; status = 'New' }
     $script:observed = @{ id = "$accountPath/$resourceName"; name = $resourceName; jobId = $providerGuid; status = 'Completed' }
+    $script:streams = '{"value":[]}'
+    $script:failCli = ''
     $script:commands = [Collections.Generic.List[string[]]]::new()
     Mock Start-Sleep {}
     Mock Assert-AuditAutomationWrite {}
     Mock az {
       Set-Variable -Name LASTEXITCODE -Value 0 -Scope Global
       $script:commands.Add([string[]]$args)
+      if ($script:failCli -ceq ($args[0..1] -join ' ')) {
+        Write-Error 'SyntheticPrivateStderr' -ErrorAction Continue
+        Write-Warning 'SyntheticPrivateWarning'
+        Write-Information 'SyntheticPrivateInfo' -InformationAction Continue
+        Set-Variable -Name LASTEXITCODE -Value 1 -Scope Global
+        return 'SyntheticPrivateInvalidJson'
+      }
       switch ($args[0]) {
         'automation' {
           if ($args[1] -eq 'runbook') { return (ConvertTo-Json -InputObject $script:created -Compress) }
           return (ConvertTo-Json -InputObject $script:observed -Depth 5 -Compress)
         }
-        'rest' { return '{"value":[]}' }
+        'rest' { return $script:streams }
         default { throw 'Unexpected Azure CLI command.' }
       }
     }
@@ -95,12 +104,85 @@ Describe 'Manual Automation job resource addressing' {
     $commands.Count | Should -Be 2
   }
 
-  It 'uses nested exception when top-level diagnostic is blank' {
+  It 'allows the exact nested proxy classification and aggregate counts while suppressing free text' {
     $observed.status = 'Failed'
-    $observed.exception = ' '
-    $observed.properties = @{ status = 'Completed'; exception = 'Synthetic failure detail' }
-    { Start-AutomationRunbookAndWait @target } | Should -Throw '*Failed*Synthetic failure detail*'
+    $observed.exception = 'SyntheticPrivateJobException'
+    $observed.properties = @{ status = 'Completed'; exception = 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' }
+    $summary = 'Set-Mailbox invocation summary (matched=2, attempted=1, returned=0, unresolved=1, unattempted=1). Mailbox configuration was not verified.'
+    $script:streams = @{value = @(
+      @{properties = @{streamType = 'Output'; summary = $summary}}
+      @{properties = @{streamType = 'Error'; summary = 'CmdletNeedsProxyException SyntheticPrivateStreamSummary'}}
+      @{properties = @{streamType = 'SyntheticPrivateStreamType'; summary = 'Connect-ExchangeOnline failed.'}}
+      @{properties = @{streamType = 'Error'; summary = @('Connect-ExchangeOnline failed.')}}
+    )} | ConvertTo-Json -Depth 8 -Compress
+
+    $messages = @(& {
+      try { Start-AutomationRunbookAndWait @target }
+      catch { $_.Exception.Message }
+    } *>&1) | Out-String
+    $messages | Should -Match 'Failed.*Set-Mailbox audit update failed \(CmdletNeedsProxyException\)'
+    $messages | Should -Match ([regex]::Escape($summary))
+    $messages | Should -Match 'stream records read: 4'
+    $messages | Should -Not -Match 'SyntheticPrivate|Connect-ExchangeOnline failed'
     $commands.Count | Should -Be 3
+  }
+
+  It 'preserves fixed validation counts in the terminal failure' {
+    $observed.status = 'Failed'
+    $observed.exception = 'Advanced auditing validation failed for 2 user mailbox(es): Missing expected AuditOwner entries for 1 user mailbox(es).'
+    { Start-AutomationRunbookAndWait @target } | Should -Throw '*Failed*Missing expected AuditOwner entries for 1 user mailbox(es).*'
+  }
+
+  It 'keeps a failed job terminal when stream data is malformed or uninspectable: <Kind>' -ForEach @(
+    @{Kind='malformed'; Body='SyntheticPrivateInvalidJson'; Failure=''}
+    @{Kind='CLI failure'; Body=''; Failure='rest --method'}
+  ) {
+    $observed.status = 'Failed'
+    $observed.exception = @{ text='SyntheticPrivateJobException' }
+    $script:streams = $Body
+    $script:failCli = $Failure
+    $messages = @(& {
+      try { Start-AutomationRunbookAndWait @target }
+      catch { $_.Exception.Message }
+    } *>&1) | Out-String
+    $messages | Should -Match 'Could not retrieve output streams'
+    $messages | Should -Match "finished with status 'Failed'"
+    $messages | Should -Not -Match 'SyntheticPrivate'
+  }
+
+  It 'suppresses CLI failure output for <Command>' -ForEach @(
+    @{Command='automation runbook'; Message='Could not start the selected Automation runbook'}
+    @{Command='automation job'; Message='Could not read Automation job'}
+  ) {
+    $script:failCli = $Command
+    $messages = @(& {
+      try { Start-AutomationRunbookAndWait @target }
+      catch { $_.Exception.Message }
+    } *>&1) | Out-String
+    $messages | Should -Match $Message
+    $messages | Should -Not -Match 'SyntheticPrivate'
+  }
+
+  It 'keeps the actual postprovision aggregate free of provider exception and stream text' {
+    $source = Get-Content "$PSScriptRoot/../hooks/postprovision.ps1" -Raw
+    $dispatch = [scriptblock]::Create($source.Substring($source.IndexOf('$runbookFailures =')))
+    $subscriptionId = $target.SubscriptionId
+    $resourceGroupName = $target.ResourceGroupName
+    $automationAccountName = $target.AutomationAccountName
+    $validateConfigurationRunbookName = 'SyntheticValidation'
+    $hasOperationalAlertsOutput = $false
+    $script:AuditHookContext = $null
+    $observed.status = 'Failed'
+    $observed.exception = 'SyntheticPrivateJobException'
+    $script:streams = '{"value":[{"properties":{"streamType":"Error","summary":"SyntheticPrivateSummary"}}]}'
+    $messages = @(& {
+      try { & $dispatch }
+      catch { $_.Exception.Message }
+    } *>&1) | Out-String
+    $messages | Should -Match 'Advanced auditing remediation failed.*Failed'
+    $messages | Should -Match 'Advanced auditing validation failed.*Failed'
+    $messages | Should -Not -Match 'SyntheticPrivate'
+    $commands.Count | Should -Be 6
   }
 
   It 'rejects a non-scalar status readback without reading streams' {
