@@ -17,6 +17,40 @@ may predate remediation or reflect a change by another actor.
 
 **Enable-AdvancedAuditing.ps1 -WhatIf** is a client-side inventory preview: it connects to Exchange, reads the matching mailbox list, and reports only its count. It skips **Set-Mailbox** entirely; it does not validate whether Exchange will accept the server-side updates or simulate those updates on the service.
 
+## Completed job outcomes
+
+The postprovision hook reports Automation status separately from outcome
+evidence. For remediation and configuration validation it reads Output summaries
+from the exact job returned by the start request. It checks the selected
+account, job resource name, runbook, status and any separate service job GUID.
+Contradictory job identities or statuses stop that job check. The managed
+identity connection check remains a status-only smoke test.
+
+| Outcome | What the hook can establish |
+| --- | --- |
+| Remediation | Matched, attempted, returned, unresolved and unattempted counts. A completed run must report a normal return for each match. An empty inventory can report all zeroes. |
+| WhatIf preview | Matching count only. No setter ran. |
+| Full validation | Count of mailboxes checked with unlimited inventory requested and zero enabled bypass associations returned by the separate query. |
+| Sample validation | Count checked and the requested sample limit. The bypass query is separate and unlimited. |
+
+The caller uses the requested mode because the same validation output can
+describe either scope. Failure categories can overlap. Bypass associations
+are counted independently of mailboxes.
+
+A completed job can have unavailable, incomplete or ambiguous evidence. In
+those cases the hook withholds counts and continues to the separate validation
+and retention recap. It accepts one identifiable outcome after checking all
+pages. It collapses duplicate deliveries only when a stream ID, stream type
+and summary agree. It limits reads to eight pages and 2,000 records per job,
+using only same-job ARM continuations with a recognized cursor. Unrecognized
+pagination, missing or truncated summaries and conflicting records cannot
+establish an outcome. The hook does not fetch stream details, display provider
+text or retry a write to obtain evidence.
+
+A normal command return cannot establish which settings changed. Validation
+covers only its observed inventory and bypass query. Verify ingestion, effective
+retention and notification delivery separately.
+
 ## Single-mailbox validation
 
 For a targeted preview, pass `SingleMailbox = $true`, `MailboxExchangeGuid`
@@ -36,6 +70,19 @@ reports counts and a fixed proxy-error classification without exposing the
 mailbox identifiers. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
 
 If Security & Compliance authentication is unavailable, the hook completes with an explicit degraded warning. Configure and validate the identified retention policy manually; mailbox remediation and validation failures remain deployment failures.
+
+If remediation or validation fails, the hook repeats any outstanding retention
+follow-up before reporting the terminal status. It reads only the first stream
+page for a failed, stopped or suspended job. A partial record count covers
+that page alone. A fixed error classification such as `CmdletNeedsProxyException`
+can still appear, but the hook withholds outcome counts and the continuation link.
+
+With complete coverage, the hook can report validation categories from job
+metadata or a single matching Error record. The requested sample limit still
+applies. Conflicting diagnostics or a simultaneous validation success suppress
+category counts. A connection or inventory failure rules out invocation counts.
+Preflight can fail before any call, a setter error leaves one unresolved attempt,
+and disconnect can fail after every call returned.
 
 Reruns reuse the prepared Automation account name and stable job-schedule identifier. Review current job output before repeating a failed tenant operation.
 
@@ -58,9 +105,13 @@ Run the plan first. It lists the checks without calling Azure CLI.
 ./scripts/Test-Deployment.ps1 -TargetPath ../private-target.json -Plan
 ```
 
-For an authorized read-only verification, omit `-Plan`. The validator uses the existing cached Azure CLI user and verifies the selected subscription, tenant, and user before querying ARM. It checks the bound Automation account and identity, published runbooks, daily schedule metadata, and optional routing metadata. It keeps the CLI default subscription and Azure resources untouched.
+For an authorized read-only verification, omit `-Plan`. The validator uses the existing cached Azure CLI user and verifies the selected subscription, tenant, and user before querying ARM. The Automation account must return the expected principal and tenant IDs as individual strings. An array, even with one matching ID, fails the account check and stops dependent reads. The validator leaves the CLI default subscription and Azure resources untouched.
 
-Treat the JSON report as private because it includes target identifiers. A failed check returns exit code 1. Warnings include incomplete metadata and separate acceptance checks, so a successful exit alone cannot establish readiness. Verify schedule linkage, job outcomes, alert delivery, mailbox auditing, and effective Purview retention separately. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
+The validator checks published runbooks and requires an enabled daily schedule with exactly one matching link to `Enable-AdvancedAuditing` in a complete listing. The scheduled arguments must match the template. With alerts off, the only argument is `OperationalAlertsEnabled` set to the string `false`. With alerts on, it must be `true` and `ExpectedAutomationAccountId` must match the account. Extra arguments such as `WhatIf` or mailbox selectors produce a warning, even when empty or set to false.
+
+When alerts are enabled, the validator checks the scheduled account binding, diagnostic categories, workspace, and both scheduled query rules against the deployed template and local queries. Both rules must be enabled and route to the selected action group. The group must be enabled and have at least one receiver with the destination fields for its type. Email and SMS require an explicit `Enabled` status. For types without a separate status, such as a Logic App, the check uses the group state and destination metadata. Any explicit disabled or conflicting state disqualifies that receiver. The validator never contacts a receiver. The report omits receiver details and rule text.
+
+Treat the JSON report as private because it includes target identifiers. A failed check returns exit code 1. Warnings include incomplete metadata and separate acceptance checks, so a successful exit alone cannot establish readiness. Verify scheduled execution, job outcomes, log ingestion, alert delivery, mailbox auditing, and effective Purview retention separately. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
 
 ## Historical AUD-003 native alert evaluation
 
@@ -87,9 +138,13 @@ Both revisions and the published head used the same historical
 `infra/queries/retention-setup.kql` (SHA-256
 `099f013de1d60f35227a6bfadb4769fd6ca2e13032c0b1787a60519e6cf8dc11`).
 It classified payloads with an absent or foreign `accountId` as unknown.
-Current main still filters by the trusted Automation `_ResourceId` and exact
-kind and schema version, then reads the payload status directly. The current
-full account ID is kept in the state record and omitted from JobStreams.
+The current query filters by Automation `_ResourceId`, kind and schema version,
+then reads the status. When alerts are enabled, the schedule and postprovision
+hook pass the deployed account resource ID as `ExpectedAutomationAccountId`.
+The runbook compares this value with the stored observation before emitting
+status. Missing or mismatched bindings produce `unknown`, which qualifies for
+the retention alert. Neither ID appears in the signal. An older schedule
+without the binding cannot establish healthy status with this runbook.
 
 The receipts cover native scheduled evaluation at the historical revisions.
 Current end-to-end validation, stable runtime acceptance, recipient delivery,

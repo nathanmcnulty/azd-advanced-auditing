@@ -279,6 +279,18 @@ switch ($env:AA_TEST_MODE) {
   default {
     try {
       $runbookArguments = @{ Organization = 'fixture.example.invalid' }
+      if ($env:AA_TEST_MODE -in 'BoundRetention','ForeignRetention') {
+        $runbookArguments.OperationalAlertsEnabled = $true
+        $runbookArguments.ExpectedAutomationAccountId = '/subscriptions/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/resourceGroups/fixture-rg/providers/Microsoft.Automation/automationAccounts/fixture-account'
+        function Get-AutomationVariable {
+          param($Name, $ErrorAction)
+          if ($Name -ne 'AuditRetentionSetupState') { throw 'Unexpected variable' }
+          Write-Warning 'fixture-account'
+          $storedId = $runbookArguments.ExpectedAutomationAccountId.ToLowerInvariant()
+          if ($env:AA_TEST_MODE -eq 'ForeignRetention') { $storedId = $storedId.Replace('fixture-account','foreign-account') }
+          @{kind='advancedAuditing.retentionSetup';schemaVersion='1.0';accountId=$storedId;observedAt=[DateTimeOffset]::UtcNow.ToString('o');setupState='setupVerified'} | ConvertTo-Json -Compress
+        }
+      }
       if ($env:AA_TEST_MODE -eq 'ProxySingle') {
         $runbookArguments.SingleMailbox = $true
         $runbookArguments.MailboxExchangeGuid = $global:fixtureMailboxes[0].ExchangeGuid
@@ -309,7 +321,7 @@ Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
     function Invoke-RunbookHarness {
       param(
         [Parameter(Mandatory)]
-        [ValidateSet('NativeWhatIfProbe', 'WhatIf', 'Empty', 'AllReturned', 'FirstFailure', 'AppliedThenFailed', 'LookupFailure',
+        [ValidateSet('BoundRetention','ForeignRetention','NativeWhatIfProbe', 'WhatIf', 'Empty', 'AllReturned', 'FirstFailure', 'AppliedThenFailed', 'LookupFailure',
           'ProviderStreamProbe', 'ProxyDefault', 'ProxySingle', 'ConnectFailure', 'InventoryFailure', 'DisconnectFailure', 'UpdateAndDisconnectFailure')]
         [string]$Mode,
         [switch]$CaptureStreams
@@ -430,6 +442,20 @@ Write-Output ('FIXTURE_SUMMARY=' + ($summary | ConvertTo-Json -Compress))
     $outcomes.Count | Should -Be 1 -Because $combinedOutput
     $outcomes[0] | Should -BeExactly "Set-Mailbox invocation summary (matched=$Matched, attempted=$Attempted, returned=$Returned, unresolved=$Unresolved, unattempted=$Unattempted). Mailbox configuration was not verified."
     $combinedOutput | Should -Not -Match 'Completed auditing configuration'
+  }
+
+  It 'binds retention to the deployed account across the full runbook for <Mode>' -ForEach @(
+    @{Mode='BoundRetention';Expected='bootstrapVerified'}
+    @{Mode='ForeignRetention';Expected='unknown'}
+  ) {
+    $streams = Invoke-RunbookHarness -Mode $Mode -CaptureStreams
+    foreach ($value in $streams.Values) {
+      $value | Should -Not -Match '/subscriptions/|fixture-account|foreign-account'
+    }
+    $signals = @($streams.Output -split '\r?\n' | Where-Object { $_ -match 'advancedAuditing\.retentionSetup' })
+    $signals.Count | Should -Be 1
+    ($signals[0] | ConvertFrom-Json).status | Should -BeExactly $Expected
+    $streams.Output | Should -Match 'Set-Mailbox invocation summary'
   }
 
   It 'observes the synthetic provider marker on each PowerShell stream in the control' {

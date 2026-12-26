@@ -8,7 +8,9 @@ The -WhatIf option performs a client-side inventory preview and reports only
 the matching mailbox count. It does not call Set-Mailbox or validate whether
 Exchange will accept the server-side updates. Optional retention telemetry is
 read and emitted only when operational alerts are explicitly enabled and the
-run is not a WhatIf preview.
+run is not a WhatIf preview. The deployment supplies ExpectedAutomationAccountId
+independently of the stored observation. Absent or mismatched bindings yield
+unknown and never expose the stored account ID.
 
 After a normal run inventories mailboxes, it reports aggregate Set-Mailbox
 invocation outcomes. A normal return measures command execution only.
@@ -34,7 +36,9 @@ param(
 
   [switch]$SingleMailbox,
 
-  [string]$MailboxExchangeGuid
+  [string]$MailboxExchangeGuid,
+
+  [string]$ExpectedAutomationAccountId = ''
 )
 
 Set-StrictMode -Version Latest
@@ -52,15 +56,18 @@ if ($isSingleMailbox) {
 }
 
 function ConvertTo-AuditRetentionSetupSignal {
-  param([AllowNull()][string]$RawState, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+  param([AllowNull()][string]$RawState, [string]$ExpectedAccountId, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
   $status='unknown'
   $observedAt=$null
   try {
     if ([string]::IsNullOrWhiteSpace($RawState) -or $RawState.Length -gt 2048) { throw 'Invalid state' }
-    $state=$RawState | ConvertFrom-Json -DateKind String -ErrorAction Stop
-    if (@($state.PSObject.Properties.Name | Where-Object { $_ -notin @('kind','schemaVersion','accountId','observedAt','setupState') }).Count -or
+    $state=$RawState | ConvertFrom-Json -NoEnumerate -DateKind String -ErrorAction Stop
+    if ($state -isnot [pscustomobject] -or $state.accountId -isnot [string] -or
+      -not [string]::Equals($state.accountId, $ExpectedAccountId, [StringComparison]::OrdinalIgnoreCase) -or
+      $state.kind -isnot [string] -or $state.schemaVersion -isnot [string] -or $state.setupState -isnot [string] -or
+      @($state.PSObject.Properties.Name | Where-Object { $_ -notin @('kind','schemaVersion','accountId','observedAt','setupState') }).Count -or
       $state.kind -cne 'advancedAuditing.retentionSetup' -or $state.schemaVersion -cne '1.0' -or
-      $state.accountId -notmatch '^/subscriptions/[a-f0-9-]{36}/resourceGroups/[A-Za-z0-9_.()-]+/providers/Microsoft.Automation/automationAccounts/[A-Za-z0-9_-]+$' -or
+      $state.accountId -notmatch '\A/subscriptions/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/resourceGroups/[A-Za-z0-9_.()-]+/providers/Microsoft\.Automation/automationAccounts/[A-Za-z0-9_-]+\z' -or
       $state.setupState -cnotin @('setupVerified','setupUnavailable','setupFailed') -or $state.observedAt -isnot [string]) { throw 'Invalid state' }
     $stamp=[DateTimeOffset]::Parse($state.observedAt,[Globalization.CultureInfo]::InvariantCulture)
     if ($stamp -gt $Now.AddMinutes(5)) { throw 'Invalid state' }
@@ -76,14 +83,21 @@ function Write-AuditRetentionSetupSignal {
   [CmdletBinding()]
   param(
     [bool]$OperationalAlertsEnabled = $false,
+    [string]$ExpectedAccountId,
     [switch]$WhatIf
   )
 
   if (-not $OperationalAlertsEnabled -or $WhatIf.IsPresent) { return }
 
+  # Keep provider messages out of Automation streams, even in verbose sessions.
+  $WarningPreference = 'Ignore'
+  $VerbosePreference = 'SilentlyContinue'
+  $DebugPreference = 'SilentlyContinue'
+  $InformationPreference = 'Ignore'
+  $ProgressPreference = 'SilentlyContinue'
   $retentionSetupState = $null
-  try { $retentionSetupState = [string](Get-AutomationVariable -Name 'AuditRetentionSetupState' -ErrorAction Stop) } catch { }
-  Write-Output (ConvertTo-AuditRetentionSetupSignal -RawState $retentionSetupState)
+  try { $retentionSetupState = [string](Get-AutomationVariable -Name 'AuditRetentionSetupState' -ErrorAction Stop 3>$null 4>$null 5>$null 6>$null) } catch { }
+  Write-Output (ConvertTo-AuditRetentionSetupSignal -RawState $retentionSetupState -ExpectedAccountId $ExpectedAccountId)
 }
 
 function Get-ExchangeOrganization {
@@ -108,7 +122,7 @@ function Get-ExchangeOrganization {
 
 $exchangeOrganization = Get-ExchangeOrganization -ConfiguredValue $Organization
 if (-not $isSingleMailbox) {
-  Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $OperationalAlertsEnabled -WhatIf:$WhatIf.IsPresent
+  Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $OperationalAlertsEnabled -ExpectedAccountId $ExpectedAutomationAccountId -WhatIf:$WhatIf.IsPresent
 }
 $minimumExchangeOnlineManagementVersion = [version]'3.10.1'
 $exchangeOnlineManagementModule = Get-Module -ListAvailable -Name 'ExchangeOnlineManagement' |

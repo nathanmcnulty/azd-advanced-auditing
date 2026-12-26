@@ -82,6 +82,7 @@ Describe 'Actual postprovision retention dispatch block' {
         $hasOperationalAlertsOutput=$false
         $operationalAlertsEnabled=$false
         $subscriptionId='cccccccc-cccc-cccc-cccc-cccccccccccc';$resourceGroupName='fixture-rg';$automationAccountName='fixture-audit'
+        $accountId="/subscriptions/$subscriptionId/resourceGroups/$resourceGroupName/providers/Microsoft.Automation/automationAccounts/$automationAccountName"
         $script:capturedRunbookStartArguments=$null
         & $script:runbookDispatch
         $script:capturedRunbookStartArguments.RunbookName|Should -BeExactly 'Enable-AdvancedAuditing'
@@ -92,9 +93,14 @@ Describe 'Actual postprovision retention dispatch block' {
         $hasOperationalAlertsOutput=$true
         $operationalAlertsEnabled=$true
         $subscriptionId='cccccccc-cccc-cccc-cccc-cccccccccccc';$resourceGroupName='fixture-rg';$automationAccountName='fixture-audit'
+        $accountId="/subscriptions/$subscriptionId/resourceGroups/$resourceGroupName/providers/Microsoft.Automation/automationAccounts/$automationAccountName"
         $script:capturedRunbookStartArguments=$null
         & $script:runbookDispatch
         $script:capturedRunbookStartArguments.Parameters.OperationalAlertsEnabled|Should -BeExactly 'true'
+        $script:capturedRunbookStartArguments.Parameters.ExpectedAutomationAccountId|Should -BeExactly $accountId
+        $operationalAlertsEnabled=$false
+        & $script:runbookDispatch
+        $script:capturedRunbookStartArguments.Parameters.ContainsKey('ExpectedAutomationAccountId')|Should -BeFalse
     }
 }
 Describe 'Actual postprovision validation job dispatch' {
@@ -107,6 +113,7 @@ Describe 'Actual postprovision validation job dispatch' {
     BeforeEach {
         $subscriptionId='cccccccc-cccc-cccc-cccc-cccccccccccc';$resourceGroupName='fixture-rg';$automationAccountName='fixture-audit';$validateConfigurationRunbookName='validate'
         $hasOperationalAlertsOutput=$false;$operationalAlertsEnabled=$false
+        $degradedConditions=@()
         $script:jobCalls=[Collections.Generic.List[string]]::new();$script:jobFailure=''
         function Start-AutomationRunbookAndWait {
             param($SubscriptionId,$ResourceGroupName,$AutomationAccountName,$RunbookName,$Parameters,$HookContext)

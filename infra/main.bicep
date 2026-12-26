@@ -242,6 +242,7 @@ resource jobSchedule 'Microsoft.Automation/automationAccounts/jobSchedules@2023-
     }
     parameters: {
       OperationalAlertsEnabled: string(operationalAlertsEnabled)
+      ...(operationalAlertsEnabled ? { ExpectedAutomationAccountId: automationAccount.id } : {})
     }
   }
 }

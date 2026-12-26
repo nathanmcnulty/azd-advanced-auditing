@@ -107,13 +107,16 @@ Describe 'Manual Automation job resource addressing' {
   It 'allows the exact nested proxy classification and aggregate counts while suppressing free text' {
     $observed.status = 'Failed'
     $observed.exception = 'SyntheticPrivateJobException'
-    $observed.properties = @{ status = 'Completed'; exception = 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' }
+    $observed.properties = @{ status = 'Failed'; exception = 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' }
+    $observed.runbook = @{name='Enable-AdvancedAuditing'}
+    $target = $script:target.Clone()
+    $target.RunbookName = 'Enable-AdvancedAuditing'
     $summary = 'Set-Mailbox invocation summary (matched=2, attempted=1, returned=0, unresolved=1, unattempted=1). Mailbox configuration was not verified.'
     $script:streams = @{value = @(
       @{properties = @{streamType = 'Output'; summary = $summary}}
       @{properties = @{streamType = 'Error'; summary = 'CmdletNeedsProxyException SyntheticPrivateStreamSummary'}}
-      @{properties = @{streamType = 'SyntheticPrivateStreamType'; summary = 'Connect-ExchangeOnline failed.'}}
-      @{properties = @{streamType = 'Error'; summary = @('Connect-ExchangeOnline failed.')}}
+      @{properties = @{streamType = 'Verbose'; summary = 'SyntheticPrivateStreamType'}}
+      @{properties = @{streamType = 'Warning'; summary = 'SyntheticPrivateWarning'}}
     )} | ConvertTo-Json -Depth 8 -Compress
 
     $messages = @(& {
@@ -123,11 +126,15 @@ Describe 'Manual Automation job resource addressing' {
     $messages | Should -Match 'Failed.*Set-Mailbox audit update failed \(CmdletNeedsProxyException\)'
     $messages | Should -Match ([regex]::Escape($summary))
     $messages | Should -Match 'stream records read: 4'
+    $messages | Should -Not -Match 'partial'
     $messages | Should -Not -Match 'SyntheticPrivate|Connect-ExchangeOnline failed'
     $commands.Count | Should -Be 3
   }
 
   It 'preserves fixed validation counts in the terminal failure' {
+    $target = $script:target.Clone()
+    $target.RunbookName = 'Validate-AdvancedAuditingConfiguration'
+    $observed.runbook = @{name=$target.RunbookName}
     $observed.status = 'Failed'
     $observed.exception = 'Advanced auditing validation failed for 2 user mailbox(es): Missing expected AuditOwner entries for 1 user mailbox(es).'
     { Start-AutomationRunbookAndWait @target } | Should -Throw '*Failed*Missing expected AuditOwner entries for 1 user mailbox(es).*'
@@ -174,7 +181,8 @@ Describe 'Manual Automation job resource addressing' {
     $script:AuditHookContext = $null
     $observed.status = 'Failed'
     $observed.exception = 'SyntheticPrivateJobException'
-    $script:streams = '{"value":[{"properties":{"streamType":"Error","summary":"SyntheticPrivateSummary"}}]}'
+    $degradedConditions = @('SyntheticRetentionUnavailable')
+    $script:streams = '{"value":[{"properties":{"streamType":"Error","summary":"SyntheticPrivateSummary"}}],"nextLink":"https://fixture.invalid/SyntheticPrivateLink"}'
     $messages = @(& {
       try { & $dispatch }
       catch { $_.Exception.Message }
@@ -182,6 +190,9 @@ Describe 'Manual Automation job resource addressing' {
     $messages | Should -Match 'Advanced auditing remediation failed.*Failed'
     $messages | Should -Match 'Advanced auditing validation failed.*Failed'
     $messages | Should -Not -Match 'SyntheticPrivate'
+    $messages | Should -Match 'stream records read: 1 .*partial'
+    $messages | Should -Match 'SyntheticRetentionUnavailable'
+    $messages | Should -Not -Match 'bootstrap completed|fixture.invalid'
     $commands.Count | Should -Be 6
   }
 

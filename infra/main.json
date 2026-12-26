@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "2588666103064339752"
+      "templateHash": "10520413612599144231"
     }
   },
   "parameters": {
@@ -331,9 +331,7 @@
         "runbook": {
           "name": "[variables('mainRunbookName')]"
         },
-        "parameters": {
-          "OperationalAlertsEnabled": "[string(parameters('operationalAlertsEnabled'))]"
-        }
+        "parameters": "[shallowMerge(createArray(createObject('OperationalAlertsEnabled', string(parameters('operationalAlertsEnabled'))), if(parameters('operationalAlertsEnabled'), createObject('ExpectedAutomationAccountId', resourceId('Microsoft.Automation/automationAccounts', variables('resolvedAutomationAccountName'))), createObject())))]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.Automation/automationAccounts', variables('resolvedAutomationAccountName'))]",
