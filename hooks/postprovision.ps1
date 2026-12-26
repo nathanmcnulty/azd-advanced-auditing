@@ -522,6 +522,9 @@ if ($hasOperationalAlertsOutput) {
   $runbookStartParameters.Parameters = @{
     OperationalAlertsEnabled = $operationalAlertsEnabled.ToString().ToLowerInvariant()
   }
+  if ($operationalAlertsEnabled) {
+    $runbookStartParameters.Parameters.ExpectedAutomationAccountId = $accountId
+  }
 }
 
 Write-Section -Message 'Running advanced auditing remediation runbook'
@@ -548,16 +551,16 @@ catch {
   Write-Warning $runbookFailures[$runbookFailures.Count - 1]
 }
 
-if ($runbookFailures.Count -gt 0) {
-  throw ($runbookFailures -join [Environment]::NewLine)
-}
-
 if ($degradedConditions.Count -gt 0) {
-  Write-Section -Message 'Advanced auditing bootstrap completed with required manual follow-up'
+  Write-Section -Message 'Advanced auditing bootstrap requires manual follow-up'
   foreach ($condition in $degradedConditions) {
     Write-Warning $condition
   }
 }
-else {
+
+if ($runbookFailures.Count -gt 0) {
+  throw ($runbookFailures -join [Environment]::NewLine)
+}
+if ($degradedConditions.Count -eq 0) {
   Write-Section -Message 'Advanced auditing bootstrap completed'
 }

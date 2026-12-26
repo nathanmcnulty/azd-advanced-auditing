@@ -14,7 +14,7 @@ Describe 'Actual compiled optional monitoring resources' {
         $template.parameters.operationalAlertsEnabled.defaultValue|Should -BeFalse
         $jobSchedule=@($template.resources|Where-Object type -eq 'Microsoft.Automation/automationAccounts/jobSchedules')
         $jobSchedule.Count|Should -Be 1
-        $jobSchedule[0].properties.parameters.OperationalAlertsEnabled|Should -Be "[string(parameters('operationalAlertsEnabled'))]"
+        $jobSchedule[0].properties.parameters|Should -BeExactly "[shallowMerge(createArray(createObject('OperationalAlertsEnabled', string(parameters('operationalAlertsEnabled'))), if(parameters('operationalAlertsEnabled'), createObject('ExpectedAutomationAccountId', resourceId('Microsoft.Automation/automationAccounts', variables('resolvedAutomationAccountName'))), createObject())))]"
         $extra=@($optional|Where-Object{$_.condition -eq "[parameters('operationalAlertsEnabled')]"})
         $extra.Count|Should -Be 4
         @($extra|Where-Object type -eq 'Microsoft.Automation/automationAccounts/variables').Count|Should -Be 1

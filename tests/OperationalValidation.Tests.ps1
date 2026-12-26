@@ -33,7 +33,7 @@ Describe 'Read-only deployment adapter' {
         BeforeEach {
             $script:t=[pscustomobject]@{subscriptionId='cccccccc-cccc-cccc-cccc-cccccccccccc';tenantId='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';principalId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';account='reader@example.invalid';resourceGroup='fixture-rg';automationAccount='fixture-audit';alertsEnabled=$false}
             $script:accountId="/subscriptions/$($t.subscriptionId)/resourceGroups/$($t.resourceGroup)/providers/Microsoft.Automation/automationAccounts/$($t.automationAccount)"
-            $script:foreign=$false;$script:contextMismatch=''
+            $script:drift='';$script:foreign=$false;$script:contextMismatch=''
             $script:urls=[Collections.Generic.List[string]]::new()
             $script:contextArguments=[Collections.Generic.List[object]]::new()
             Mock az {
@@ -53,10 +53,63 @@ Describe 'Read-only deployment adapter' {
                 if($args[0] -ne 'rest' -or $args[2] -cne 'GET' -or $args -notcontains '--subscription'){throw 'Unexpected write/native command'}
                 $url=[string]$args[4];$id=$url.Replace('https://management.azure.com','').Split('?')[0]
                 $script:urls.Add($url)
-                $dto=@{id=$id;properties=@{state='Published';runtimeEnvironment='PowerShell-76-AdvancedAuditing';frequency='Day';interval=1};identity=@{principalId=$t.principalId;tenantId=$t.tenantId}}
+                $dto=@{id=$id;properties=@{state='Published';runtimeEnvironment='PowerShell-76-AdvancedAuditing';frequency='Day';interval=1;isEnabled=$true};identity=@{principalId=$t.principalId;tenantId=$t.tenantId}}
+                if($id -like '*/schedules/*' -and $script:drift -eq 'disabled'){$dto.properties.isEnabled=$false}
+                if($id -like '*/jobSchedules'){
+                    $guid='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+                    $link=@{id="$id/$guid";name=$guid;properties=@{
+                        jobScheduleId=$guid;schedule=@{name='advanced-auditing-daily'};runbook=@{name='Enable-AdvancedAuditing'}
+                        parameters=@{OperationalAlertsEnabled=$t.alertsEnabled.ToString();ExpectedAutomationAccountId=$script:accountId}
+                    }}
+                    $dto=@{value=@($link)}
+                    switch($script:drift){
+                        'unlinked' {$dto.value=@()}
+                        'ambiguous' {$dto.value+=@($link)}
+                        'foreign link' {$link.id=$link.id.Replace('fixture-audit','other-account')}
+                        'inconsistent name' {$link.name='other'}
+                        'wrong runbook' {$link.properties.runbook.name='other'}
+                        'wrong mode' {$link.properties.parameters.OperationalAlertsEnabled='true'}
+                        'partial' {$dto.nextLink='https://fixture.invalid/SECRET-SENTINEL'}
+                        'wrong signal target' {$link.properties.parameters.ExpectedAutomationAccountId='other'}
+                    }
+                }
+                if($id -like '*/actionGroups/*'){
+                    Write-Warning 'SECRET-SENTINEL'
+                    $dto.properties=@{enabled=$true;emailReceivers=@(@{status='Enabled';emailAddress='private@fixture.invalid'})}
+                    switch($script:drift){
+                        'disabled group' {$dto.properties.enabled=$false}
+                        'empty group' {$dto.properties.emailReceivers=@()}
+                        'conflicting receiver' {$dto.properties.emailReceivers[0].enabled=$false}
+                        'disabled receiver' {$dto.properties.emailReceivers[0].status='Disabled'}
+                        'unknown receiver' {$dto.properties.emailReceivers[0].Remove('status')}
+                    }
+                }
+                if($id -like '*/scheduledQueryRules/*'){
+                    $rule=$id.Split('/')[-1].Substring('fixture-audit-'.Length)
+                    $query=(Get-Content "$PSScriptRoot/../infra/queries/$rule.kql" -Raw).Replace('__AUTOMATION_ACCOUNT_ID__',$script:accountId.ToLowerInvariant())
+                    $criterion=@{query=$query;operator='GreaterThan';timeAggregation='Count';threshold=0;failingPeriods=@{numberOfEvaluationPeriods=1;minFailingPeriodsToAlert=1}}
+                    $dto.properties=@{enabled=$true;scopes=@($t.workspaceId);actions=@{actionGroups=@($t.actionGroupId)}
+                        criteria=@{allOf=@($criterion)};evaluationFrequency='PT5M';windowSize='PT30M';autoMitigate=$false}
+                    if($rule -eq 'failed-jobs' -and $script:drift -eq 'disabled first rule'){$dto.properties.enabled=$false}
+                    if($rule -eq 'retention-setup'){
+                        switch($script:drift){
+                            'missing rule' {throw 'SECRET-SENTINEL'}
+                            'foreign rule' {$dto.id='SECRET-SENTINEL'}
+                            'disabled rule' {$dto.properties.enabled=$false}
+                            'wrong workspace' {$dto.properties.scopes=@('other')}
+                            'wrong group' {$dto.properties.actions.actionGroups=@('other')}
+                            'extra group' {$dto.properties.actions.actionGroups+=@('other')}
+                            'wrong query' {$criterion.query=$query.Replace('fixture-audit','other')}
+                            'muted' {$dto.properties.muteActionsDuration='PT1H'}
+                            'filtered' {$criterion.dimensions=@(@{name='other'})}
+                            'wrong threshold' {$criterion.threshold=1}
+                        }
+                    }
+                }
                 if($script:foreign){$dto.id='/subscriptions/foreign/resourceGroups/secret/providers/secret';$dto.raw='SECRET-SENTINEL'}
                 if($id -like '*/variables/AuditRetentionSetupState'){
-                    $observation=@{kind='advancedAuditing.retentionSetup';schemaVersion='1.0';accountId=$script:accountId;observedAt=[DateTimeOffset]::UtcNow.ToString('o');setupState='setupUnavailable'}|ConvertTo-Json -Compress
+                    $stateId=if($script:drift -eq 'foreign observation'){'SECRET-SENTINEL'}else{$script:accountId}
+                    $observation=@{kind='advancedAuditing.retentionSetup';schemaVersion='1.0';accountId=$stateId;observedAt=[DateTimeOffset]::UtcNow.ToString('o');setupState='setupUnavailable'}|ConvertTo-Json -Compress
                     $dto.properties.value=ConvertTo-Json -InputObject $observation -Compress
                 }
                 if($id -like '*/diagnosticSettings/*'){$dto.properties.workspaceId=$script:t.workspaceId;$dto.properties.logs=@(@{category='JobLogs';enabled=$true},@{category='JobStreams';enabled=$true})}
@@ -74,7 +127,20 @@ Describe 'Read-only deployment adapter' {
             @($r.checks|Where-Object status -eq 'pass').Count|Should -Be 4
             ($r.checks|Where-Object id -eq 'audit.exchange-gates').status|Should -Be 'warning'
             ($r.checks|Where-Object id -eq 'audit.operational-disabled').status|Should -Be 'skipped'
-            Should -Invoke az -Times 6 -Exactly
+            Should -Invoke az -Times 7 -Exactly
+            @($urls|Where-Object {$_ -match '/variables/|/workspaces/|/actionGroups/|/scheduledQueryRules/|/diagnosticSettings/'}).Count|Should -Be 0
+        }
+        It 'withholds schedule readiness for <_>' -ForEach @('disabled','unlinked','ambiguous','foreign link','inconsistent name','wrong runbook','wrong mode','partial','wrong signal target') {
+            $script:drift=$_
+            if($_ -eq 'wrong signal target'){
+                $t.alertsEnabled=$true
+                $t|Add-Member workspaceId "/subscriptions/$($t.subscriptionId)/resourceGroups/monitor-rg/providers/Microsoft.OperationalInsights/workspaces/fixture-law"
+                $t|Add-Member actionGroupId "/subscriptions/$($t.subscriptionId)/resourceGroups/monitor-rg/providers/Microsoft.Insights/actionGroups/fixture-group"
+            }
+            $r=Invoke-AuditDeploymentValidation -Target $t
+            ($r.checks|Where-Object id -eq 'audit.schedule').status|Should -Be 'warning'
+            ($urls -join ' ')|Should -Not -Match 'fixture.invalid'
+            ($r|ConvertTo-Json -Depth 64)|Should -Not -Match 'SECRET-SENTINEL'
         }
         It 'passes the exact selected subscription in the actual context argv' {
             $r=Invoke-AuditDeploymentValidation -Target $t
@@ -118,7 +184,32 @@ Describe 'Read-only deployment adapter' {
             ($r.checks|Where-Object id -eq 'audit.retention-setup').actual|Should -Be 'degraded'
             ($r.checks|Where-Object id -eq 'audit.retention-setup').status|Should -Be 'warning'
             ($r.checks|Where-Object id -eq 'audit.operational-routing').status|Should -Be 'pass'
-            Should -Invoke az -Times 10 -Exactly
+            ($r.checks|Where-Object id -eq 'audit.schedule').status|Should -Be 'pass'
+            ($r|ConvertTo-Json -Depth 64)|Should -Not -Match 'SECRET-SENTINEL|private@fixture|AzureDiagnostics'
+            Should -Invoke az -Times 13 -Exactly
+        }
+        It 'withholds routing readiness for <_>' -ForEach @(
+            'disabled group','empty group','conflicting receiver','disabled receiver','unknown receiver','disabled first rule','missing rule',
+            'foreign rule','disabled rule','wrong workspace','wrong group','extra group','wrong query','muted','filtered','wrong threshold'
+        ) {
+            $script:drift=$_
+            $t.alertsEnabled=$true
+            $t|Add-Member workspaceId "/subscriptions/$($t.subscriptionId)/resourceGroups/monitor-rg/providers/Microsoft.OperationalInsights/workspaces/fixture-law"
+            $t|Add-Member actionGroupId "/subscriptions/$($t.subscriptionId)/resourceGroups/monitor-rg/providers/Microsoft.Insights/actionGroups/fixture-group"
+            $r=Invoke-AuditDeploymentValidation -Target $t
+            ($r.checks|Where-Object id -eq 'audit.operational-routing').status|Should -Be 'warning'
+            ($r.checks|Where-Object id -eq 'audit.retention-setup').actual|Should -Be 'degraded'
+            ($r|ConvertTo-Json -Depth 64)|Should -Not -Match 'SECRET-SENTINEL|private@fixture|AzureDiagnostics'
+        }
+        It 'withholds a foreign retention observation independently of valid routing' {
+            $script:drift='foreign observation'
+            $t.alertsEnabled=$true
+            $t|Add-Member workspaceId "/subscriptions/$($t.subscriptionId)/resourceGroups/monitor-rg/providers/Microsoft.OperationalInsights/workspaces/fixture-law"
+            $t|Add-Member actionGroupId "/subscriptions/$($t.subscriptionId)/resourceGroups/monitor-rg/providers/Microsoft.Insights/actionGroups/fixture-group"
+            $r=Invoke-AuditDeploymentValidation -Target $t
+            ($r.checks|Where-Object id -eq 'audit.operational-routing').status|Should -Be 'pass'
+            ($r.checks|Where-Object id -eq 'audit.retention-setup').actual|Should -BeNullOrEmpty
+            ($r|ConvertTo-Json -Depth 64)|Should -Not -Match 'SECRET-SENTINEL'
         }
         It 'retains each target snapshot when another definitions set and caller mutation occur later' {
             $firstSubscription=$t.subscriptionId
@@ -148,28 +239,29 @@ Describe 'Durable bounded bootstrap evidence' {
         @{SetupState='setupVerified';Expected='bootstrapVerified'},@{SetupState='setupUnavailable';Expected='degraded'},@{SetupState='setupFailed';Expected='degraded'}
     ) {
         $raw=New-AuditRetentionSetupState -SetupState $SetupState -AccountId $id -ObservedAt $now
-        $signal=ConvertTo-AuditRetentionSetupSignal -RawState $raw -Now $now|ConvertFrom-Json
+        $signal=ConvertTo-AuditRetentionSetupSignal -RawState $raw -ExpectedAccountId $id -Now $now|ConvertFrom-Json
         $signal.status|Should -Be $Expected
         $signal.evidenceScope|Should -Be 'bootstrapOnly'
         $signal.PSObject.Properties.Name|Should -Not -Contain 'accountId'
         ($signal|ConvertTo-Json -Compress)|Should -Not -Match ([regex]::Escape($id))
     }
-    It 'does not publish a stored account ID into the job stream' {
+    It 'classifies a foreign healthy record as unknown without publishing its account ID' {
         $foreign=$id.Replace('fixture-audit','foreign-audit')
         $raw=New-AuditRetentionSetupState -SetupState setupVerified -AccountId $foreign -ObservedAt $now
-        $signal=ConvertTo-AuditRetentionSetupSignal -RawState $raw -Now $now|ConvertFrom-Json -DateKind String
+        $signal=ConvertTo-AuditRetentionSetupSignal -RawState $raw -ExpectedAccountId $id -Now $now|ConvertFrom-Json -DateKind String
         $signal.PSObject.Properties.Name|Should -Not -Contain 'accountId'
         ($signal|ConvertTo-Json -Compress)|Should -Not -Match ([regex]::Escape($foreign))
         $signal.evidenceScope|Should -Be 'bootstrapOnly'
-        $signal.status|Should -Be 'bootstrapVerified'
+        $signal.status|Should -Be 'unknown'
+        $signal.observedAt|Should -BeNullOrEmpty
     }
     It 'distinguishes stale bootstrap from current degradation' {
         $raw=New-AuditRetentionSetupState -SetupState setupVerified -AccountId $id -ObservedAt $now.AddDays(-8)
-        (ConvertTo-AuditRetentionSetupSignal -RawState $raw -Now $now|ConvertFrom-Json).status|Should -Be 'stale'
+        (ConvertTo-AuditRetentionSetupSignal -RawState $raw -ExpectedAccountId $id -Now $now|ConvertFrom-Json).status|Should -Be 'stale'
     }
     It 'treats missing malformed foreign future or arbitrary secret state as unknown' {
         foreach($raw in @($null,'bad SECRET-SENTINEL','{}',(New-AuditRetentionSetupState -SetupState setupVerified -AccountId $id -ObservedAt $now.AddHours(1)),('{"kind":"SECRET-SENTINEL","secret":"Bearer fixture"}'))){
-            $signal=ConvertTo-AuditRetentionSetupSignal -RawState $raw -Now $now
+            $signal=ConvertTo-AuditRetentionSetupSignal -RawState $raw -ExpectedAccountId $id -Now $now
             ($signal|ConvertFrom-Json).status|Should -Be 'unknown'
             ($signal|ConvertFrom-Json).PSObject.Properties.Name|Should -Not -Contain 'accountId'
             $signal|Should -Not -Match 'SECRET-SENTINEL|Bearer fixture'
@@ -203,7 +295,7 @@ Describe 'Explicit retention telemetry gate' {
         $signals.Count|Should -Be 0
     }
     It 'reads and emits one bounded status only for an explicitly enabled normal run' {
-        $signals=@(Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $true)
+        $signals=@(Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $true -ExpectedAccountId $script:id)
         $global:automationVariableReads|Should -Be 1
         $signals.Count|Should -Be 1
         $signal=$signals[0]|ConvertFrom-Json
@@ -212,9 +304,17 @@ Describe 'Explicit retention telemetry gate' {
         $signal.PSObject.Properties.Name|Should -Not -Contain 'accountId'
         $signals[0]|Should -Not -Match '/subscriptions/'
     }
-    It 'emits unknown only when monitoring is enabled but the state record cannot be read' {
+    It 'emits one unknown for an absent or foreign binding without disclosing either account' {
+        foreach($expected in @('', $script:id.Replace('fixture-audit','other'))){
+            $signals=@(Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $true -ExpectedAccountId $expected)
+            $signals.Count|Should -Be 1
+            ($signals[0]|ConvertFrom-Json).status|Should -Be 'unknown'
+            $signals[0]|Should -Not -Match '/subscriptions/|fixture-audit|other'
+        }
+    }
+    It 'emits unknown when monitoring is enabled but the state record cannot be read' {
         $global:automationVariableFailure=$true
-        $signals=@(Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $true)
+        $signals=@(Write-AuditRetentionSetupSignal -OperationalAlertsEnabled $true -ExpectedAccountId $script:id)
         $global:automationVariableReads|Should -Be 1
         ($signals[0]|ConvertFrom-Json).status|Should -Be 'unknown'
     }

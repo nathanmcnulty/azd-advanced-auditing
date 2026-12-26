@@ -37,6 +37,8 @@ mailbox identifiers. See the [supported-platform retest](technical-reference.md#
 
 If Security & Compliance authentication is unavailable, the hook completes with an explicit degraded warning. Configure and validate the identified retention policy manually; mailbox remediation and validation failures remain deployment failures.
 
+If remediation or validation fails, the hook repeats any outstanding retention follow-up before reporting the job failures. A stream count marked partial covers only the first page. The hook never follows or prints the continuation link.
+
 Reruns reuse the prepared Automation account name and stable job-schedule identifier. Review current job output before repeating a failed tenant operation.
 
 ## Read-only deployment report
@@ -58,9 +60,11 @@ Run the plan first. It lists the checks without calling Azure CLI.
 ./scripts/Test-Deployment.ps1 -TargetPath ../private-target.json -Plan
 ```
 
-For an authorized read-only verification, omit `-Plan`. The validator uses the existing cached Azure CLI user and verifies the selected subscription, tenant, and user before querying ARM. It checks the bound Automation account and identity, published runbooks, daily schedule metadata, and optional routing metadata. It keeps the CLI default subscription and Azure resources untouched.
+For an authorized read-only verification, omit `-Plan`. The validator uses the existing cached Azure CLI user and verifies the selected subscription, tenant, and user before querying ARM. It checks the bound Automation account and identity, published runbooks, and enabled daily schedule. The schedule check requires a complete listing with one matching link to `Enable-AdvancedAuditing` and the deployed monitoring mode. A partial listing or ambiguous link produces a warning. The validator leaves the CLI default subscription and Azure resources untouched.
 
-Treat the JSON report as private because it includes target identifiers. A failed check returns exit code 1. Warnings include incomplete metadata and separate acceptance checks, so a successful exit alone cannot establish readiness. Verify schedule linkage, job outcomes, alert delivery, mailbox auditing, and effective Purview retention separately. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
+When alerts are enabled, the validator checks the scheduled account binding, diagnostic categories, workspace, and both scheduled query rules against the deployed template and local queries. Both rules must be enabled and route to the selected action group. The group must be enabled and have at least one receiver with explicit enabled status. Missing receiver status leaves readiness unverified. The report omits receiver details and rule text.
+
+Treat the JSON report as private because it includes target identifiers. A failed check returns exit code 1. Warnings include incomplete metadata and separate acceptance checks, so a successful exit alone cannot establish readiness. Verify scheduled execution, job outcomes, log ingestion, alert delivery, mailbox auditing, and effective Purview retention separately. See the [supported-platform retest](technical-reference.md#supported-platform-retest).
 
 ## Historical AUD-003 native alert evaluation
 
@@ -87,9 +91,13 @@ Both revisions and the published head used the same historical
 `infra/queries/retention-setup.kql` (SHA-256
 `099f013de1d60f35227a6bfadb4769fd6ca2e13032c0b1787a60519e6cf8dc11`).
 It classified payloads with an absent or foreign `accountId` as unknown.
-Current main still filters by the trusted Automation `_ResourceId` and exact
-kind and schema version, then reads the payload status directly. The current
-full account ID is kept in the state record and omitted from JobStreams.
+The current query filters by Automation `_ResourceId`, kind and schema version,
+then reads the status. When alerts are enabled, the schedule and postprovision
+hook pass the deployed account resource ID as `ExpectedAutomationAccountId`.
+The runbook compares this value with the stored observation before emitting
+status. Missing or mismatched bindings produce `unknown`, which qualifies for
+the retention alert. Neither ID appears in the signal. An older schedule
+without the binding cannot establish healthy status with this runbook.
 
 The receipts cover native scheduled evaluation at the historical revisions.
 Current end-to-end validation, stable runtime acceptance, recipient delivery,

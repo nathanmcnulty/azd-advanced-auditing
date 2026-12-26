@@ -841,7 +841,10 @@ function Write-AutomationJobStreams {
         Write-Warning $diagnostic
       }
     }
-    Write-Warning ("Automation job '$JobName' stream records read: {0}." -f $streamResponse.value.Count)
+    $next = $streamResponse.PSObject.Properties['nextLink']
+    $coverage = if ($next -and $null -ne $next.Value -and
+        ($next.Value -isnot [string] -or $next.Value.Length -gt 0)) { ' (partial, first page only)' } else { '' }
+    Write-Warning ("Automation job '$JobName' stream records read: {0}{1}." -f $streamResponse.value.Count, $coverage)
   }
   catch {
     Write-Warning "Could not retrieve output streams for Automation job '$JobName'."

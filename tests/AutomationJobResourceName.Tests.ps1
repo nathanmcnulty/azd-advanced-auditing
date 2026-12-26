@@ -123,6 +123,7 @@ Describe 'Manual Automation job resource addressing' {
     $messages | Should -Match 'Failed.*Set-Mailbox audit update failed \(CmdletNeedsProxyException\)'
     $messages | Should -Match ([regex]::Escape($summary))
     $messages | Should -Match 'stream records read: 4'
+    $messages | Should -Not -Match 'partial'
     $messages | Should -Not -Match 'SyntheticPrivate|Connect-ExchangeOnline failed'
     $commands.Count | Should -Be 3
   }
@@ -174,7 +175,8 @@ Describe 'Manual Automation job resource addressing' {
     $script:AuditHookContext = $null
     $observed.status = 'Failed'
     $observed.exception = 'SyntheticPrivateJobException'
-    $script:streams = '{"value":[{"properties":{"streamType":"Error","summary":"SyntheticPrivateSummary"}}]}'
+    $degradedConditions = @('SyntheticRetentionUnavailable')
+    $script:streams = '{"value":[{"properties":{"streamType":"Error","summary":"SyntheticPrivateSummary"}}],"nextLink":"https://fixture.invalid/SyntheticPrivateLink"}'
     $messages = @(& {
       try { & $dispatch }
       catch { $_.Exception.Message }
@@ -182,6 +184,9 @@ Describe 'Manual Automation job resource addressing' {
     $messages | Should -Match 'Advanced auditing remediation failed.*Failed'
     $messages | Should -Match 'Advanced auditing validation failed.*Failed'
     $messages | Should -Not -Match 'SyntheticPrivate'
+    $messages | Should -Match 'stream records read: 1 .*partial'
+    $messages | Should -Match 'SyntheticRetentionUnavailable'
+    $messages | Should -Not -Match 'bootstrap completed|fixture.invalid'
     $commands.Count | Should -Be 6
   }
 
