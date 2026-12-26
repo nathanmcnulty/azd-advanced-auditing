@@ -6,7 +6,7 @@ BeforeAll {
     $state = @{ setters=@(); queries=@(); connects=0; disconnects=0; output=@(); error=$null }
     function Get-Module {
       param($Name,[switch]$ListAvailable)
-      [pscustomobject]@{Path='offline-eom-fixture';Version=[version]'3.10.1'}
+      [pscustomobject]@{Path='offline-eom-fixture';Version=[version]'3.11.1'}
     }
     function Import-Module { param($Name,[switch]$Force) }
     function Connect-ExchangeOnline { param([switch]$ManagedIdentity,$Organization,$ShowBanner) $state.connects++ }

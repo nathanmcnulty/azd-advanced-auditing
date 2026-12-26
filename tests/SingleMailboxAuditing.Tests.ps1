@@ -17,7 +17,7 @@ BeforeAll {
     function Get-AutomationVariable { $calls.VariableReads++; throw 'Unexpected Automation variable access.' }
     function Get-Module {
       param([string]$Name, [switch]$ListAvailable)
-      [pscustomobject]@{ Version = [version]'3.10.1'; Path = 'synthetic-provider' }
+      [pscustomobject]@{ Version = [version]'3.11.1'; Path = 'synthetic-provider' }
     }
     function Import-Module { param([string]$Name, [switch]$Force) }
     function Connect-ExchangeOnline {

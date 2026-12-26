@@ -400,9 +400,9 @@ Set-AuditHookEnvironmentValue -Name 'AUTOMATION_OWNED_PRINCIPAL_ID' -Value $mana
 Set-AuditHookEnvironmentValue -Name 'AUTOMATION_OWNED_JOB_SCHEDULE_ID' -Value $jobScheduleId -Context $script:AuditHookContext
 
 Write-Section -Message 'Installing required local PowerShell modules'
-Ensure-PowerShellModule -Name 'ExchangeOnlineManagement' -MinimumVersion '3.10.1'
+Ensure-PowerShellModule -Name 'ExchangeOnlineManagement' -MinimumVersion '3.11.1'
 
-Import-Module ExchangeOnlineManagement -MinimumVersion '3.10.1' -Force
+Import-Module ExchangeOnlineManagement -MinimumVersion '3.11.1' -Force
 
 Write-Section -Message 'Connecting to Azure, Exchange Online, and Security & Compliance PowerShell'
 Ensure-Command -Name 'az'
