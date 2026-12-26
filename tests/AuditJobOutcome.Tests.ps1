@@ -51,6 +51,12 @@ BeforeAll {
       default { throw 'Unexpected command' }
     }
   }
+  function Get-TerminalMessages {
+    @(& {
+      try { Start-AutomationRunbookAndWait @target }
+      catch { $_.Exception.Message }
+    } *>&1) | Out-String -Width 4096
+  }
   function Select-Validation {
     $script:target.RunbookName = $script:validate
     $script:created.runbook.name = $script:validate
@@ -179,10 +185,135 @@ Describe 'Bound Automation outcome reporting' {
     $observed.properties.exception=$failure
     { Start-AutomationRunbookAndWait @target } | Should -Throw "*finished with status 'Failed'."
     Select-Validation
+    $pages[$route].value=@()
     $target.Parameters=@{SampleSize=2}
     { Start-AutomationRunbookAndWait @target } | Should -Throw "*finished with status 'Failed'."
     $target.Parameters=@{SampleSize=3}
     { Start-AutomationRunbookAndWait @target } | Should -Throw '*Sample validation*Missing expected AuditOwner entries*'
+  }
+
+  It 'reports one reconstructed <Scope> failure from the Error stream with <Source> metadata' -ForEach @(
+    @{Scope='Full'; Source='absent'}, @{Scope='Sample'; Source='absent'}, @{Scope='Sample'; Source='agreeing'}
+  ) {
+    Select-Validation
+    $observed.properties.status='Failed'
+    if ($Scope -eq 'Sample') { $target.Parameters=@{SampleSize=3} }
+    $message = $failure.TrimEnd('.') + '; Mailbox audit bypass enabled for 5 association(s).'
+    if ($Source -eq 'agreeing') { $observed.properties.exception=$message; $observed.exception=$message }
+    $pages[$route].value = @(
+      (New-Row $message 'one' Error), (New-Row $message 'one' Error),
+      (New-Row 'SyntheticPrivate private@example.invalid' 'other' Warning)
+    )
+    $output = Get-TerminalMessages
+    $output | Should -Match "finished with status 'Failed'. $Scope validation\."
+    [regex]::Matches($output,[regex]::Escape($message)).Count | Should -Be 1
+    $output | Should -Not -Match 'SyntheticPrivate|private@example'
+    @($uris) | Should -Be @($route)
+  }
+
+  It 'withholds validation counts for <_>' -ForEach @(
+    'flat conflict','nested conflict','creation conflict','metadata conflict','conflicting rows','distinct records',
+    'same ID conflict','mixed success','success and metadata','truncated category','wrong type','foreign ID',
+    'unbound runbook','wrong runbook','sample overrun','partial stream','partial with metadata','unreadable stream'
+  ) {
+    if ($_ -ne 'wrong runbook') { Select-Validation }
+    $observed.properties.status='Failed'
+    $other = $failure.Replace('AuditOwner','AuditAdmin')
+    $pages[$route].value = @((New-Row $failure one Error))
+    switch ($_) {
+      'flat conflict' { $observed.exception=$other }
+      'nested conflict' { $observed.properties.exception=$other }
+      'creation conflict' { $created.exception=$other }
+      'metadata conflict' { $observed.properties.exception=$failure; $observed.exception=$other }
+      'conflicting rows' { $pages[$route].value+=New-Row $other two Error; $observed.exception=$failure }
+      'distinct records' { $pages[$route].value+=New-Row $failure two Error }
+      'same ID conflict' { $pages[$route].value+=New-Row $other one Error; $observed.exception=$failure }
+      'mixed success' { $pages[$route].value+=New-Row $success two }
+      'success and metadata' { $pages[$route].value=@((New-Row $success)); $observed.exception=$failure }
+      'truncated category' { $pages[$route].value[0].properties.summary=$failure.TrimEnd('.'); $observed.exception=$failure }
+      'wrong type' { $pages[$route].value[0].properties.streamType='Warning' }
+      'foreign ID' { $pages[$route].value[0].id=$jobPath.Replace($nameId,$service)+'/streams/one' }
+      'unbound runbook' { $created.Remove('runbook'); $observed.properties.Remove('runbook') }
+      'sample overrun' { $target.Parameters=@{SampleSize=2} }
+      'partial stream' { $pages[$route].nextLink=$nextPage }
+      'partial with metadata' { $pages[$route].nextLink=$nextPage; $observed.exception=$failure }
+      'unreadable stream' { $pages.Clear(); $observed.exception=$failure }
+    }
+    $output = Get-TerminalMessages
+    $output | Should -Match "finished with status 'Failed'\."
+    $output | Should -Not -Match 'AuditOwner|AuditAdmin|user mailbox|validation checked|SyntheticPrivate|/subscriptions/'
+    @($uris) | Should -Be @($route)
+  }
+
+  It 'withholds invocation counts inconsistent with <Reason> from <Source>' -ForEach @(
+    @{Reason='Connect-ExchangeOnline failed.'; Source='Error'},
+    @{Reason='Get-Mailbox inventory failed.'; Source='nested'},
+    @{Reason='Single-mailbox lookup failed.'; Source='flat'},
+    @{Reason='Get-Mailbox preflight lookup failed.'; Source='Error'},
+    @{Reason='Set-Mailbox audit update failed.'; Source='nested'}
+  ) {
+    $observed.properties.status='Failed'
+    if ($Source -eq 'Error') { $pages[$route].value+=New-Row $Reason other Error }
+    elseif ($Source -eq 'nested') { $observed.properties.exception=$Reason }
+    else {
+      $observed.exception=$Reason
+      $target.Parameters=@{SingleMailbox=$true;MailboxExchangeGuid=$service}
+      $pages[$route].value=@((New-Row $invocation.Replace('3','1')))
+    }
+    $output = Get-TerminalMessages
+    $output | Should -Match "finished with status 'Failed'\. $([regex]::Escape($Reason))"
+    $output | Should -Not -Match "invocation summary|matched=|$service"
+  }
+
+  It 'preserves compatible <Stage> invocation evidence alongside the terminal failure' -ForEach @(
+    @{Stage='preflight'; Reason='Get-Mailbox preflight lookup failed.'; Counts='matched=3, attempted=0, returned=0, unresolved=0, unattempted=3'},
+    @{Stage='setter'; Reason='Set-Mailbox audit update failed.'; Counts='matched=3, attempted=2, returned=1, unresolved=1, unattempted=1'},
+    @{Stage='disconnect'; Reason='Disconnect-ExchangeOnline failed.'; Counts='matched=3, attempted=3, returned=3, unresolved=0, unattempted=0'}
+  ) {
+    $observed.properties.status='Failed'
+    $observed.exception=$Reason
+    $summary="Set-Mailbox invocation summary ($Counts). Mailbox configuration was not verified."
+    $pages[$route].value=@((New-Row $summary),(New-Row $Reason other Error))
+    $output = Get-TerminalMessages
+    $output | Should -Match "finished with status 'Failed'\. $([regex]::Escape($Reason))"
+    $output | Should -Match ([regex]::Escape($summary))
+  }
+
+  It 'keeps <_> and the fixed proxy class on a partial page without following or displaying its cursor' -ForEach @(
+    'Failed','Stopped','Suspended'
+  ) {
+    $observed.properties.status=$_
+    $pages[$route].nextLink=$nextPage
+    $pages[$route].value=@(
+      (New-Row 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' one Error),
+      (New-Row 'SyntheticPrivate private@example.invalid' two Warning),
+      (New-Row 'Set-Mailbox invocation summary (matched=3, attempted=1, returned=0, unresolved=1, unattempted=2). Mailbox configuration was not verified.' three)
+    )
+    $WarningPreference = 'Stop'
+    $output = Get-TerminalMessages
+    $output | Should -Match "finished with status '$_'\. Set-Mailbox audit update failed \(CmdletNeedsProxyException\)\."
+    $output | Should -Match 'stream records read: 3 \(partial, first page only\)'
+    $output | Should -Not -Match 'invocation summary|matched=|SyntheticPrivate|private@example|skiptoken|/subscriptions/'
+    @($uris) | Should -Be @($route)
+  }
+
+  It 'rejects suspect proxy evidence for <_>' -ForEach @(
+    'conflicting metadata','conflicting partial','foreign stream','suffix','preview','validation'
+  ) {
+    if ($_ -eq 'validation') { Select-Validation }
+    $observed.properties.status='Failed'
+    $row = New-Row 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' one Error
+    $pages[$route].value=@($row,(New-Row $invocation two))
+    switch ($_) {
+      'conflicting metadata' { $observed.exception='Connect-ExchangeOnline failed.' }
+      'conflicting partial' { $pages[$route].nextLink=$nextPage; $observed.properties.exception='Get-Mailbox inventory failed.' }
+      'foreign stream' { $row.id=$row.id.Replace($nameId,$service) }
+      'suffix' { $row.properties.summary+=' SyntheticPrivate private@example.invalid' }
+      'preview' { $target.Parameters=@{WhatIf=$true} }
+    }
+    $output = Get-TerminalMessages
+    $output | Should -Match "finished with status 'Failed'\."
+    $output | Should -Not -Match 'CmdletNeedsProxyException|Connect-ExchangeOnline|inventory failed|invocation summary|matched=|SyntheticPrivate|private@example'
   }
 
   It 'does not unbox an array containing an allowed exception' {
@@ -291,7 +422,7 @@ Describe 'Aggregate count invariants' {
 
 Describe 'Actual postprovision presentation in an isolated runspace' {
   It 'keeps all channels private with <Mode> evidence and retains the retention recap' -ForEach @(
-    @{Mode='complete'},@{Mode='partial'},@{Mode='failed'},@{Mode='conflict'}
+    @{Mode='complete'},@{Mode='partial'},@{Mode='failed'},@{Mode='conflict'},@{Mode='streamFailures'}
   ) {
     $ps = [powershell]::Create()
     try {
@@ -336,6 +467,15 @@ Describe 'Actual postprovision presentation in an isolated runspace' {
               @{properties=@{streamType='Warning';summary='SyntheticPrivateProvider private@example.invalid'}}
               @{id="$path/streams/one";properties=@{streamType='Output';summary=$text}}
             )}
+            if ($Mode -eq 'streamFailures') {
+              if ($isMain) {
+                $page.nextLink='https://fixture.invalid/SyntheticPrivateCursor'
+                $page.value+=@{id="$path/streams/two";properties=@{streamType='Error';summary='Set-Mailbox audit update failed (CmdletNeedsProxyException).'}}
+              }
+              else {
+                $page.value[1].properties=@{streamType='Error';summary='Advanced auditing validation failed for 3 user mailbox(es): AuditEnabled=false for 2 user mailbox(es).'}
+              }
+            }
             if ($Mode -eq 'partial') { $page.nextLink='https://fixture.invalid/SyntheticPrivateCursor' }
             if ($Mode -eq 'conflict') { $page.value+=@{id="$path/streams/one";properties=@{streamType='Output';summary=$text.Replace('3','4')}} }
             return ($page|ConvertTo-Json -Depth 8 -Compress)
@@ -344,6 +484,7 @@ Describe 'Actual postprovision presentation in an isolated runspace' {
           $job=@{id=$path;jobId=$ServiceId;runbook=@{name=$script:current};status='New';parameters=@{Other='SyntheticPrivateParameter'}}
           if ($command -eq 'automation job show') {
             $job.status='Completed'
+            if ($Mode -eq 'streamFailures') { $job.status='Failed' }
             if ($Mode -eq 'failed' -and $isMain) {
               $job.status='Failed'
               $job.exception='SyntheticPrivateException'
@@ -362,7 +503,14 @@ Describe 'Actual postprovision presentation in an isolated runspace' {
       }
       $messages | Should -Not -Match 'SyntheticPrivate|private@example|fixture\.invalid|/subscriptions/'
       $messages | Should -Match 'SyntheticRetentionFollowUp'
-      if ($Mode -eq 'failed') {
+      if ($Mode -eq 'streamFailures') {
+        $messages | Should -Match 'TERMINAL: Advanced auditing remediation failed.*Failed.*CmdletNeedsProxyException'
+        $messages | Should -Match 'Advanced auditing validation failed.*Failed.*Full validation.*AuditEnabled=false for 2 user mailbox'
+        $messages | Should -Match 'partial, first page only'
+        $messages | Should -Not -Match 'invocation summary|validation checked|bootstrap completed'
+      }
+      elseif ($Mode -eq 'failed') {
+        $messages | Should -Not -Match 'invocation summary'
         $messages | Should -Match 'TERMINAL: Advanced auditing remediation failed.*Failed'
         $messages | Should -Match 'Full validation checked 3'
       }

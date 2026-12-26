@@ -71,7 +71,18 @@ mailbox identifiers. See the [supported-platform retest](technical-reference.md#
 
 If Security & Compliance authentication is unavailable, the hook completes with an explicit degraded warning. Configure and validate the identified retention policy manually; mailbox remediation and validation failures remain deployment failures.
 
-If remediation or validation fails, the hook repeats any outstanding retention follow-up before reporting the job failures. For failed jobs the hook reads only the first stream page. A partial count covers that page alone. The hook withholds partial outcome summaries and never prints the continuation link.
+If remediation or validation fails, the hook repeats any outstanding retention
+follow-up before reporting the terminal status. It reads only the first stream
+page for a failed, stopped or suspended job. A partial record count covers
+that page alone. A fixed error classification such as `CmdletNeedsProxyException`
+can still appear, but the hook withholds outcome counts and the continuation link.
+
+With complete coverage, the hook can report validation categories from job
+metadata or a single matching Error record. The requested sample limit still
+applies. Conflicting diagnostics or a simultaneous validation success suppress
+category counts. A connection or inventory failure rules out invocation counts.
+Preflight can fail before any call, a setter error leaves one unresolved attempt,
+and disconnect can fail after every call returned.
 
 Reruns reuse the prepared Automation account name and stable job-schedule identifier. Review current job output before repeating a failed tenant operation.
 

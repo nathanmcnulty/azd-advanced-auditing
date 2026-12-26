@@ -873,44 +873,21 @@ function Wait-AutomationJob {
     if ($isTerminal) {
       $failed = $status -ne 'Completed'
       $bound = $Binding.Mode -and $Binding.HasRunbook -and $Binding.HasResourceId -and $Binding.ModeVerified
-      $jobProperties = $job.PSObject.Properties['properties']?.Value
-      # Keep array-shaped exception values intact so a single-element array
-      # cannot turn into an allowlisted scalar diagnostic.
-      $exceptions = ,$job.PSObject.Properties['exception']?.Value
-      if ($null -ne $jobProperties) { $exceptions += ,$jobProperties.PSObject.Properties['exception']?.Value }
       $evidence = $null
-      $hasException = $false
-      foreach ($exception in $exceptions) {
-        if ($null -ne $exception -and ($exception -isnot [string] -or $exception.Length)) { $hasException = $true }
-      }
-      if ($failed -or ($bound -and -not $hasException)) {
+      if ($failed -or ($bound -and -not $Binding.HasException)) {
         $evidence = Read-AuditJobEvidence -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName `
           -AutomationAccountName $AutomationAccountName -JobName $JobName -Binding $Binding -Failed:$failed
       }
       if ($failed) {
         if ($null -eq $evidence.Rows) {
-          Write-Warning "Could not retrieve output streams for Automation job '$JobName'."
+          Write-Warning "Could not retrieve output streams for Automation job '$JobName'." -WarningAction Continue
         }
         else {
           $coverage = if ($evidence.Partial) { ' (partial, first page only)' } else { '' }
-          Write-Warning ("Automation job '$JobName' stream records read: {0}{1}." -f $evidence.Rows, $coverage)
+          Write-Warning ("Automation job '$JobName' stream records read: {0}{1}." -f $evidence.Rows, $coverage) -WarningAction Continue
         }
-        if ($bound -and $evidence.Record) { Write-Warning (Format-AuditJobOutcome $evidence.Record $Binding) }
-        $diagnostics = @(
-          foreach ($text in $exceptions) { Get-AutomationRunbookDiagnostic $text }
-          if ($evidence.Diagnostic) { $evidence.Diagnostic }
-        ) | Select-Object -Unique
-        $detail = ''
-        if (@($diagnostics).Count -eq 1) {
-          if ($diagnostics -cmatch '\AAdvanced auditing validation failed for ([0-9]+) ') {
-            if ($bound -and $Binding.Mode -in @('FullValidation','SampleValidation') -and
-                ($Binding.SampleSize -eq 0 -or [int]$Matches[1] -le $Binding.SampleSize)) {
-              $scope = if ($Binding.SampleSize) { 'Sample validation' } else { 'Full validation' }
-              $detail = " $scope. $diagnostics"
-            }
-          }
-          else { $detail = " $diagnostics" }
-        }
+        if ($evidence.Record) { Write-Warning (Format-AuditJobOutcome $evidence.Record $Binding) -WarningAction Continue }
+        $detail = if ($evidence.Diagnostic) { " $($evidence.Diagnostic)" } else { '' }
         throw "Automation job '$JobName' finished with status '$status'.$detail"
       }
 

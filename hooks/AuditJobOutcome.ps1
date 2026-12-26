@@ -13,6 +13,9 @@ function New-AuditJobBinding {
     Single = $false
     ModeVerified = $true
     StartStatus = ''
+    HasException = $false
+    Diagnostic = $null
+    ConflictingDiagnostics = $false
   }
   if ($null -eq $Parameters) { $Parameters = @{} }
   foreach ($value in $Parameters.Values) {
@@ -101,6 +104,21 @@ function Update-AuditJobBinding {
         throw 'Automation job service GUID is invalid or inconsistent.'
       }
       $Binding.ServiceId = $guid.ToString('D')
+    }
+
+    # Reconcile flat and nested exceptions across start and readback. Keep
+    # only reconstructed diagnostics, never the raw exception or its fields.
+    $exception = $source.PSObject.Properties['exception']?.Value
+    if ($null -ne $exception -and ($exception -isnot [string] -or $exception.Length)) {
+      $Binding.HasException = $true
+      $message = Get-AutomationRunbookDiagnostic $exception
+      if ($message) {
+        if ($Binding.Diagnostic -and $Binding.Diagnostic -cne $message) { $Binding.ConflictingDiagnostics = $true }
+        $Binding.Diagnostic = $message
+      }
+      elseif ($exception -is [string] -and $exception -cmatch '\AAdvanced auditing validation failed') {
+        $Binding.ConflictingDiagnostics = $true
+      }
     }
 
     # Dispatch arguments establish mode. Returned parameters may contradict
@@ -260,6 +278,57 @@ function Get-AuditNextStreamPage {
   return "${Endpoint}?api-version=2023-11-01&$token"
 }
 
+function Resolve-AuditJobFailure {
+  param($Result, $Candidate, $Diagnostic, [hashtable]$Binding)
+
+  # A fixed classification can survive a partial first page. Counts require
+  # complete coverage and a mode verified against the original dispatch.
+  $bound = $Binding.HasRunbook -and $Binding.HasResourceId -and $Binding.ModeVerified
+  if (-not $bound) { return $Result }
+  if ($Diagnostic -cmatch '\AAdvanced auditing validation failed for ([0-9]+) ') {
+    if ($Candidate -or $Binding.Mode -notin @('FullValidation','SampleValidation') -or
+        ($Binding.SampleSize -gt 0 -and [int]$Matches[1] -gt $Binding.SampleSize)) {
+      $Result.State = 'Ambiguous'
+    }
+    elseif ($Result.State -ne 'Incomplete') {
+      $scope = if ($Binding.SampleSize) { 'Sample validation' } else { 'Full validation' }
+      $Result.Diagnostic = "$scope. $Diagnostic"
+      $Result.State = 'Available'
+    }
+    return $Result
+  }
+
+  if ($Diagnostic -eq 'No user mailboxes were returned during validation.') {
+    if ($Binding.Mode -in @('FullValidation','SampleValidation') -or
+        $Binding.Runbook -eq 'Validate-ExchangeManagedIdentity') { $Result.Diagnostic = $Diagnostic }
+    return $Result
+  }
+  if ($Binding.Mode -notin @('Remediation','Preview')) { return $Result }
+  if ($Binding.Mode -eq 'Preview' -and $Diagnostic -cmatch '\A(?:Set-Mailbox|Get-Mailbox preflight)') { return $Result }
+  $Result.Diagnostic = $Diagnostic
+  if (-not $Candidate -or $Result.State -eq 'Incomplete') { return $Result }
+
+  # The runbook enters the summary-producing finally block only after
+  # inventory. Preflight, setter and disconnect failures occur at distinct
+  # points in that block or after it. Never infer a write from a return.
+  $compatible = $Binding.Mode -eq 'Remediation' -and $Candidate.Kind -eq 'Remediation' -and
+    (-not $Binding.Single -or $Candidate.Matched -eq 1)
+  if ($compatible) {
+    $compatible = switch -Wildcard ($Diagnostic) {
+      'Get-Mailbox preflight lookup failed.' { -not $Binding.Single -and $Candidate.Matched -gt 0 -and $Candidate.Attempted -eq 0 }
+      'Set-Mailbox audit update failed*' { $Candidate.Unresolved -eq 1 }
+      'Disconnect-ExchangeOnline failed.' { $Candidate.Returned -eq $Candidate.Matched }
+      default { -not $Diagnostic -and $Candidate.Returned -lt $Candidate.Matched }
+    }
+  }
+  if ($compatible) {
+    $Result.Record = $Candidate
+    $Result.State = 'Available'
+  }
+  else { $Result.State = 'Ambiguous' }
+  return $Result
+}
+
 function Read-AuditJobEvidence {
   param([string]$SubscriptionId, [string]$ResourceGroupName, [string]$AutomationAccountName,
         [string]$JobName, [hashtable]$Binding, [switch]$Failed)
@@ -271,8 +340,9 @@ function Read-AuditJobEvidence {
   $seen = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
   $result = [pscustomobject]@{ State = 'Unavailable'; Record = $null; Rows = $null; Partial = $false; Diagnostic = $null }
   $candidate = $null
-  $diagnostic = $null
-  $ambiguous = $false
+  $diagnostic = $Binding.Diagnostic
+  $ambiguous = $Binding.ConflictingDiagnostics
+  $validationSeen = $false
   $count = 0
   try {
     do {
@@ -285,7 +355,7 @@ function Read-AuditJobEvidence {
       $result.Partial = $null -ne $next -and ($next -isnot [string] -or $next.Length -gt 0)
       # Failure diagnostics remain a one-page read. Never promote a partial
       # page to aggregate evidence, even if its first row looks complete.
-      if ($count -gt 2000 -or ($Failed -and $result.Partial)) { throw 'Incomplete stream coverage.' }
+      if ($count -gt 2000) { throw 'Incomplete stream coverage.' }
       foreach ($row in $page.value) {
         if ($row -isnot [pscustomobject] -or $row.properties -isnot [pscustomobject]) { throw 'Malformed stream.' }
         $type = $row.properties.streamType
@@ -302,16 +372,22 @@ function Read-AuditJobEvidence {
           $seen.Add($key, $payload)
         }
         $failure = Get-AutomationRunbookDiagnostic $text
-        if ($failure -or $type -ceq 'Error') {
-          if (-not $Failed) { $ambiguous = $true }
-          if ($failure -and $type -cin @('Error','Warning') -and
-              -not $failure.StartsWith('Advanced auditing validation failed for ', [StringComparison]::Ordinal)) {
-            if ($diagnostic -and $diagnostic -cne $failure) { $ambiguous = $true }
+        $validationFailure = $text -cmatch '\AAdvanced auditing validation failed'
+        if ($failure -or $type -ceq 'Error' -or ($Failed -and $validationFailure)) {
+          if (-not $Failed) { $ambiguous = $true; continue }
+          if ($validationFailure) {
+            # Only a single complete Error record may supply category counts.
+            # Identical redelivery under the same ID was handled above.
+            if (-not $failure -or $type -cne 'Error' -or $validationSeen) { $ambiguous = $true }
+            $validationSeen = $true
+          }
+          if ($failure) {
+            if ($type -cnotin @('Error','Warning') -or ($diagnostic -and $diagnostic -cne $failure)) { $ambiguous = $true }
             $diagnostic = $failure
           }
           continue
         }
-        if ($type -cne 'Output') { continue }
+        if ($type -cne 'Output' -or ($Failed -and $result.Partial)) { continue }
         $record = ConvertFrom-AuditJobSummary $text
         if ($record) {
           if ($candidate) { $ambiguous = $true }
@@ -321,23 +397,28 @@ function Read-AuditJobEvidence {
           throw 'Invalid or truncated outcome.'
         }
       }
+      if ($Failed -and $result.Partial) {
+        $result.State = 'Incomplete'
+        break
+      }
       if ($result.Partial) { $uri = Get-AuditNextStreamPage $next $endpoint }
     } while ($result.Partial)
   }
   catch {
     $result.State = 'Incomplete'
-    return $result
+    # A failed read cannot substantiate counts. Only an independent fixed
+    # metadata classification can remain if the stream could not be opened.
+    if (-not $Failed -or $null -ne $result.Rows) { return $result }
   }
 
   if ($ambiguous) { $result.State = 'Ambiguous'; return $result }
-  if ($Failed) { $result.Diagnostic = $diagnostic }
+  if ($Failed) { return Resolve-AuditJobFailure $result $candidate $diagnostic $Binding }
   if (-not $candidate) { return $result }
   $expected = if ($Binding.Mode -in @('FullValidation','SampleValidation')) { 'Validation' } else { $Binding.Mode }
   if ($candidate.Kind -ne $expected -or
-      ($candidate.Kind -eq 'Remediation' -and -not $Failed -and $candidate.Returned -ne $candidate.Matched) -or
+      ($candidate.Kind -eq 'Remediation' -and $candidate.Returned -ne $candidate.Matched) -or
       ($Binding.Single -and $candidate.Matched -ne 1) -or
-      ($Binding.SampleSize -gt 0 -and $candidate.Checked -gt $Binding.SampleSize) -or
-      ($Failed -and $candidate.Kind -ne 'Remediation')) {
+      ($Binding.SampleSize -gt 0 -and $candidate.Checked -gt $Binding.SampleSize)) {
     $result.State = 'Ambiguous'
     return $result
   }
