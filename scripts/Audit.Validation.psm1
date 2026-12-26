@@ -5,14 +5,18 @@ Import-Module "$PSScriptRoot/vendor/Azd.DeploymentValidation/Azd.DeploymentValid
 function Assert-AuditValidationTarget {
     param($Target)
     try {
-        foreach($name in @('subscriptionId','tenantId','principalId')){if(-not [guid]::TryParse([string]$Target.$name,[ref]([guid]::Empty))){throw 'Invalid'}}
+        if($Target -isnot [pscustomobject]){throw 'Invalid'}
+        foreach($name in @('subscriptionId','tenantId','principalId')){
+            if($Target.$name -isnot [string] -or -not [guid]::TryParse($Target.$name,[ref]([guid]::Empty))){throw 'Invalid'}
+        }
+        if($Target.account -isnot [string] -or $Target.resourceGroup -isnot [string] -or $Target.automationAccount -isnot [string]){throw 'Invalid'}
         if($Target.account -notmatch '^[^\s@]+@[^\s@]+$' -or $Target.resourceGroup -notmatch '^[A-Za-z0-9_-]{1,90}$' -or $Target.automationAccount -notmatch '^[A-Za-z0-9_-]{3,50}$' -or $Target.alertsEnabled -isnot [bool]){throw 'Invalid'}
         if(@($Target.PSObject.Properties.Name|Where-Object{$_ -notin @('subscriptionId','tenantId','principalId','account','resourceGroup','automationAccount','alertsEnabled','workspaceId','actionGroupId')}).Count){throw 'Invalid'}
         if($Target.alertsEnabled){
             foreach($name in @('workspaceId','actionGroupId')){
                 $suffix=if($name -eq 'workspaceId'){'Microsoft.OperationalInsights/workspaces'}else{'Microsoft.Insights/actionGroups'}
                 $pattern='^/subscriptions/'+[regex]::Escape($Target.subscriptionId)+'/resourceGroups/[A-Za-z0-9_-]+/providers/'+[regex]::Escape($suffix)+'/[A-Za-z0-9_-]+$'
-                if($Target.$name -notmatch $pattern){throw 'Invalid'}
+                if($Target.$name -isnot [string] -or $Target.$name -notmatch $pattern){throw 'Invalid'}
             }
         }
     }catch{throw 'Invalid validation target; supply exact reviewed account, tenant, subscription, principal and resource IDs.'}
@@ -52,30 +56,91 @@ function Assert-AuditSchedule {
     if($guid -isnot [string] -or -not [guid]::TryParseExact($guid,'D',[ref]([guid]::Empty)) -or [guid]$guid -eq [guid]::Empty -or
        $link.name -isnot [string] -or -not [string]::Equals($link.name,$guid,[StringComparison]::OrdinalIgnoreCase) -or
        $link.id -isnot [string] -or -not [string]::Equals($link.id,"$AccountId/jobSchedules/$guid",[StringComparison]::OrdinalIgnoreCase) -or
-       $link.properties.schedule.name -isnot [string] -or $link.properties.runbook.name -isnot [string] -or
+       $link.properties.schedule.name -isnot [string] -or
+       -not [string]::Equals($link.properties.schedule.name,'advanced-auditing-daily',[StringComparison]::OrdinalIgnoreCase) -or
+       $link.properties.runbook.name -isnot [string] -or
        -not [string]::Equals($link.properties.runbook.name,'Enable-AdvancedAuditing',[StringComparison]::OrdinalIgnoreCase)){throw 'Wrong linkage'}
+    # Mirror the complete parameter map emitted by infra/main.bicep. Even a
+    # false or empty selector can change how the runbook binds its arguments.
+    $expected=@{OperationalAlertsEnabled=$Target.alertsEnabled.ToString().ToLowerInvariant()}
+    if($Target.alertsEnabled){$expected.ExpectedAutomationAccountId=$AccountId}
     $parameters=$link.properties.parameters
-    if($parameters.OperationalAlertsEnabled -isnot [string] -or
-       $parameters.OperationalAlertsEnabled -ine $Target.alertsEnabled.ToString()){throw 'Wrong monitoring mode'}
-    if($Target.alertsEnabled -and ($parameters.ExpectedAutomationAccountId -isnot [string] -or
-       -not [string]::Equals($parameters.ExpectedAutomationAccountId,$AccountId,[StringComparison]::OrdinalIgnoreCase))){throw 'Wrong signal target'}
+    if($parameters -isnot [pscustomobject] -or @($parameters.PSObject.Properties).Count -ne $expected.Count){
+        throw 'Unexpected scheduled arguments'
+    }
+    foreach($key in $expected.Keys){
+        $argument=$parameters.PSObject.Properties[$key]
+        if(-not $argument -or $argument.Value -isnot [string] -or
+           -not [string]::Equals($argument.Value,$expected[$key],[StringComparison]::OrdinalIgnoreCase)){
+            throw 'Wrong scheduled argument'
+        }
+    }
+}
+
+function Test-AuditReceiver {
+    param($Receiver,[string]$Type,[string[]]$Fields)
+    if($Receiver -isnot [pscustomobject]){return $false}
+    $status=$Receiver.PSObject.Properties['status']
+    $enabled=$Receiver.PSObject.Properties['enabled']
+    if($enabled -and ($enabled.Value -isnot [bool] -or -not $enabled.Value)){return $false}
+    if($status -and ($status.Value -isnot [string] -or
+        -not [string]::Equals($status.Value,'Enabled',[StringComparison]::OrdinalIgnoreCase))){return $false}
+    # Only email and SMS have receiver status in the 2023-01-01 model.
+    if($Type -in @('emailReceivers','smsReceivers') -and -not $status){return $false}
+
+    # Inspect destination metadata locally. Never return a value or contact a receiver.
+    foreach($field in $Fields){
+        $property=$Receiver.PSObject.Properties[$field]
+        if(-not $property -or $property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value)){return $false}
+        $value=$property.Value
+        switch($field){
+            'emailAddress' {if($value -notmatch '\A[^\s@,;<>]+@[^\s@,;<>]+\z'){return $false}}
+            'countryCode' {if($value -notmatch '\A[1-9][0-9]{0,2}\z'){return $false}}
+            'phoneNumber' {if($value -notmatch '\A[0-9]{1,15}\z'){return $false}}
+            {$_ -in @('roleId','subscriptionId')} {
+                $guid=[guid]::Empty
+                if(-not [guid]::TryParseExact($value,'D',[ref]$guid) -or $guid -eq [guid]::Empty){return $false}
+            }
+            {$_ -in @('serviceUri','callbackUrl','httpTriggerUrl')} {
+                $uri=$null
+                if(-not [uri]::TryCreate($value,[UriKind]::Absolute,[ref]$uri) -or
+                   $uri.Scheme -notin @('https','http') -or -not $uri.Host -or $uri.UserInfo){return $false}
+            }
+            'resourceId' {if($value -notmatch '\A/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Logic/workflows/[^/]+\z'){return $false}}
+            'functionAppResourceId' {if($value -notmatch '\A/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Web/sites/[^/]+(?:/slots/[^/]+)?\z'){return $false}}
+            'automationAccountId' {if($value -notmatch '\A/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Automation/automationAccounts/[^/]+\z'){return $false}}
+        }
+    }
+    if($Type -eq 'automationRunbookReceivers'){
+        $globalFlag=$Receiver.PSObject.Properties['isGlobalRunbook']
+        if(-not $globalFlag -or $globalFlag.Value -isnot [bool] -or
+           -not $Receiver.webhookResourceId.StartsWith($Receiver.automationAccountId+'/webhooks/',[StringComparison]::OrdinalIgnoreCase) -or
+           $Receiver.webhookResourceId -notmatch '/webhooks/[^/]+\z'){return $false}
+    }
+    return $true
 }
 
 function Assert-AuditActionGroup {
     param($Properties)
-    if($Properties.enabled -isnot [bool] -or -not $Properties.enabled){throw 'Disabled action group'}
-    foreach($type in @('emailReceivers','smsReceivers','voiceReceivers','azureAppPushReceivers','armRoleReceivers',
-                       'webhookReceivers','azureFunctionReceivers','logicAppReceivers','eventHubReceivers',
-                       'automationRunbookReceivers','itsmReceivers')){
+    if($Properties -isnot [pscustomobject] -or $Properties.enabled -isnot [bool] -or -not $Properties.enabled){throw 'Disabled action group'}
+    $destinations=@{
+        emailReceivers=@('emailAddress')
+        smsReceivers=@('countryCode','phoneNumber')
+        voiceReceivers=@('countryCode','phoneNumber')
+        azureAppPushReceivers=@('emailAddress')
+        armRoleReceivers=@('roleId')
+        webhookReceivers=@('serviceUri')
+        azureFunctionReceivers=@('functionAppResourceId','functionName','httpTriggerUrl')
+        logicAppReceivers=@('resourceId','callbackUrl')
+        eventHubReceivers=@('subscriptionId','eventHubNameSpace','eventHubName')
+        automationRunbookReceivers=@('automationAccountId','runbookName','webhookResourceId')
+        itsmReceivers=@('workspaceId','connectionId','ticketConfiguration','region')
+    }
+    foreach($type in $destinations.Keys){
         $receivers=$Properties.PSObject.Properties[$type]
         if(-not $receivers -or $receivers.Value -isnot [array]){continue}
         foreach($receiver in $receivers.Value){
-            if($receiver -isnot [pscustomobject]){continue}
-            $status=$receiver.PSObject.Properties['status']
-            $enabled=$receiver.PSObject.Properties['enabled']
-            if($enabled -and ($enabled.Value -isnot [bool] -or -not $enabled.Value)){continue}
-            if($status -and ($status.Value -isnot [string] -or $status.Value -ine 'Enabled')){continue}
-            if($status -or $enabled){return}
+            if(Test-AuditReceiver $receiver $type $destinations[$type]){return}
         }
     }
     throw 'No verified enabled receiver'
@@ -123,8 +188,14 @@ function Invoke-AuditBoundProbe {
         try{
             $text=& az account show --subscription $Target.subscriptionId --output json --only-show-errors 2>$null 3>$null 4>$null 5>$null 6>$null
             if($LASTEXITCODE -ne 0){throw 'Unavailable'}
-            $account=($text -join "`n")|ConvertFrom-Json -DateKind String
-            if($account.id -ine $Target.subscriptionId -or $account.tenantId -ine $Target.tenantId -or $account.user.name -ine $Target.account -or $account.user.type -ne 'user'){throw 'Mismatch'}
+            $account=($text -join "`n")|ConvertFrom-Json -NoEnumerate -DateKind String
+            if($account -isnot [pscustomobject] -or $account.user -isnot [pscustomobject] -or
+               $account.id -isnot [string] -or $account.tenantId -isnot [string] -or
+               $account.user.name -isnot [string] -or $account.user.type -isnot [string] -or
+               -not [string]::Equals($account.id,$Target.subscriptionId,[StringComparison]::OrdinalIgnoreCase) -or
+               -not [string]::Equals($account.tenantId,$Target.tenantId,[StringComparison]::OrdinalIgnoreCase) -or
+               -not [string]::Equals($account.user.name,$Target.account,[StringComparison]::OrdinalIgnoreCase) -or
+               -not [string]::Equals($account.user.type,'user',[StringComparison]::OrdinalIgnoreCase)){throw 'Mismatch'}
             return (New-AzdCheckOutcome -Status pass -Summary 'Exact selected cached user context matches.')
         }catch{return (New-AzdCheckOutcome -Status fail -Summary 'Selected cached account, tenant or subscription unavailable or mismatched; no setup reads authorized.')}
     }
@@ -132,7 +203,10 @@ function Invoke-AuditBoundProbe {
         switch($Probe){
             'account' {
                 $account=Read-AuditArm $Target $accountId '2024-10-23'
-                if($account.identity.principalId -ine $Target.principalId -or $account.identity.tenantId -ine $Target.tenantId){throw 'Wrong identity'}
+                $identity=$account.identity
+                if($identity -isnot [pscustomobject] -or $identity.principalId -isnot [string] -or $identity.tenantId -isnot [string] -or
+                   -not [string]::Equals($identity.principalId,$Target.principalId,[StringComparison]::OrdinalIgnoreCase) -or
+                   -not [string]::Equals($identity.tenantId,$Target.tenantId,[StringComparison]::OrdinalIgnoreCase)){throw 'Wrong identity'}
                 return (New-AzdCheckOutcome -Status pass -Summary 'Exact Automation account and managed identity observed.')
             }
             'runbooks' {
