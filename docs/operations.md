@@ -17,6 +17,40 @@ may predate remediation or reflect a change by another actor.
 
 **Enable-AdvancedAuditing.ps1 -WhatIf** is a client-side inventory preview: it connects to Exchange, reads the matching mailbox list, and reports only its count. It skips **Set-Mailbox** entirely; it does not validate whether Exchange will accept the server-side updates or simulate those updates on the service.
 
+## Completed job outcomes
+
+The postprovision hook reports Automation status separately from outcome
+evidence. For remediation and configuration validation it reads Output summaries
+from the exact job returned by the start request. It checks the selected
+account, job resource name, runbook, status and any separate service job GUID.
+Contradictory job identities or statuses stop that job check. The managed
+identity connection check remains a status-only smoke test.
+
+| Outcome | What the hook can establish |
+| --- | --- |
+| Remediation | Matched, attempted, returned, unresolved and unattempted counts. A completed run must report a normal return for each match. An empty inventory can report all zeroes. |
+| WhatIf preview | Matching count only. No setter ran. |
+| Full validation | Count of mailboxes checked with unlimited inventory requested and zero enabled bypass associations returned by the separate query. |
+| Sample validation | Count checked and the requested sample limit. The bypass query is separate and unlimited. |
+
+The caller uses the requested mode because the same validation output can
+describe either scope. Failure categories can overlap. Bypass associations
+are counted independently of mailboxes.
+
+A completed job can have unavailable, incomplete or ambiguous evidence. In
+those cases the hook withholds counts and continues to the separate validation
+and retention recap. It accepts one identifiable outcome after checking all
+pages. It collapses duplicate deliveries only when a stream ID, stream type
+and summary agree. It limits reads to eight pages and 2,000 records per job,
+using only same-job ARM continuations with a recognized cursor. Unrecognized
+pagination, missing or truncated summaries and conflicting records cannot
+establish an outcome. The hook does not fetch stream details, display provider
+text or retry a write to obtain evidence.
+
+A normal command return cannot establish which settings changed. Validation
+covers only its observed inventory and bypass query. Verify ingestion, effective
+retention and notification delivery separately.
+
 ## Single-mailbox validation
 
 For a targeted preview, pass `SingleMailbox = $true`, `MailboxExchangeGuid`
@@ -37,7 +71,7 @@ mailbox identifiers. See the [supported-platform retest](technical-reference.md#
 
 If Security & Compliance authentication is unavailable, the hook completes with an explicit degraded warning. Configure and validate the identified retention policy manually; mailbox remediation and validation failures remain deployment failures.
 
-If remediation or validation fails, the hook repeats any outstanding retention follow-up before reporting the job failures. A stream count marked partial covers only the first page. The hook never follows or prints the continuation link.
+If remediation or validation fails, the hook repeats any outstanding retention follow-up before reporting the job failures. For failed jobs the hook reads only the first stream page. A partial count covers that page alone. The hook withholds partial outcome summaries and never prints the continuation link.
 
 Reruns reuse the prepared Automation account name and stable job-schedule identifier. Review current job output before repeating a failed tenant operation.
 

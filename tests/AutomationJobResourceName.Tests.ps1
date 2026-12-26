@@ -107,13 +107,16 @@ Describe 'Manual Automation job resource addressing' {
   It 'allows the exact nested proxy classification and aggregate counts while suppressing free text' {
     $observed.status = 'Failed'
     $observed.exception = 'SyntheticPrivateJobException'
-    $observed.properties = @{ status = 'Completed'; exception = 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' }
+    $observed.properties = @{ status = 'Failed'; exception = 'Set-Mailbox audit update failed (CmdletNeedsProxyException).' }
+    $observed.runbook = @{name='Enable-AdvancedAuditing'}
+    $target = $script:target.Clone()
+    $target.RunbookName = 'Enable-AdvancedAuditing'
     $summary = 'Set-Mailbox invocation summary (matched=2, attempted=1, returned=0, unresolved=1, unattempted=1). Mailbox configuration was not verified.'
     $script:streams = @{value = @(
       @{properties = @{streamType = 'Output'; summary = $summary}}
       @{properties = @{streamType = 'Error'; summary = 'CmdletNeedsProxyException SyntheticPrivateStreamSummary'}}
-      @{properties = @{streamType = 'SyntheticPrivateStreamType'; summary = 'Connect-ExchangeOnline failed.'}}
-      @{properties = @{streamType = 'Error'; summary = @('Connect-ExchangeOnline failed.')}}
+      @{properties = @{streamType = 'Verbose'; summary = 'SyntheticPrivateStreamType'}}
+      @{properties = @{streamType = 'Warning'; summary = 'SyntheticPrivateWarning'}}
     )} | ConvertTo-Json -Depth 8 -Compress
 
     $messages = @(& {
@@ -129,6 +132,9 @@ Describe 'Manual Automation job resource addressing' {
   }
 
   It 'preserves fixed validation counts in the terminal failure' {
+    $target = $script:target.Clone()
+    $target.RunbookName = 'Validate-AdvancedAuditingConfiguration'
+    $observed.runbook = @{name=$target.RunbookName}
     $observed.status = 'Failed'
     $observed.exception = 'Advanced auditing validation failed for 2 user mailbox(es): Missing expected AuditOwner entries for 1 user mailbox(es).'
     { Start-AutomationRunbookAndWait @target } | Should -Throw '*Failed*Missing expected AuditOwner entries for 1 user mailbox(es).*'

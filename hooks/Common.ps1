@@ -765,7 +765,7 @@ function Get-AutomationJobResourceName {
   $namePattern = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
   $nameProperty = $Job.PSObject.Properties['name']
   $idProperty = $Job.PSObject.Properties['id']
-  $name = if ($nameProperty) { $nameProperty.Value }
+  $name = ${nameProperty}?.Value
   if ($null -ne $name -and ($name -isnot [string] -or -not [regex]::IsMatch($name, "\A$namePattern\z"))) {
     throw 'Automation job name must be a canonical GUID.'
   }
@@ -783,73 +783,13 @@ function Get-AutomationJobResourceName {
     }
     $name = $resourceName
   }
-  if ($null -eq $name) {
+  if ($null -eq $name -or [guid]$name -eq [guid]::Empty) {
     throw 'Automation job response does not identify the job resource name.'
   }
   return $name
 }
 
-function Get-AutomationRunbookDiagnostic {
-  param($Text)
-
-  if ($Text -isnot [string] -or $Text.Length -gt 640) { return }
-  $validationCount = '(?:Mailbox audit bypass enabled for [0-9]{1,10} association\(s\)|(?:AuditEnabled=false|AuditLogAgeLimit below 365 days|Missing expected Audit(?:Admin|Delegate|Owner) entries) for [0-9]{1,10} user mailbox\(es\))'
-  switch -CaseSensitive -Regex ($Text) {
-    "\AAdvanced auditing validation failed for [0-9]{1,10} user mailbox\(es\): $validationCount(?:; $validationCount){0,5}\.\z" {
-      return $Text
-    }
-    '\A(?:Set-Mailbox audit update failed|Single-mailbox audit update failed) \(CmdletNeedsProxyException\)\.\z' {
-      return 'Set-Mailbox audit update failed (CmdletNeedsProxyException).'
-    }
-    '\A(?:Set-Mailbox audit update failed|Single-mailbox audit update failed)\.\z' {
-      return 'Set-Mailbox audit update failed.'
-    }
-    '\A(?:Connect-ExchangeOnline failed|Disconnect-ExchangeOnline failed|Single-mailbox lookup failed|Get-Mailbox inventory failed|Get-Mailbox preflight lookup failed|No user mailboxes were returned during validation)\.\z' {
-      return $Text
-    }
-    '\ASet-Mailbox invocation summary \(matched=[0-9]{1,10}, attempted=[0-9]{1,10}, returned=[0-9]{1,10}, unresolved=[0-9]{1,10}, unattempted=[0-9]{1,10}\)\. Mailbox configuration was not verified\.\z' {
-      return $Text
-    }
-  }
-}
-
-function Write-AutomationJobStreams {
-  param(
-    [Parameter(Mandatory = $true)][string]$SubscriptionId,
-    [Parameter(Mandatory = $true)][string]$ResourceGroupName,
-    [Parameter(Mandatory = $true)][string]$AutomationAccountName,
-    [Parameter(Mandatory = $true)][string]$JobName
-  )
-
-  $streamsUri = ('https://management.azure.com/subscriptions/{0}/resourceGroups/{1}/providers/Microsoft.Automation/automationAccounts/{2}/jobs/{3}/streams?api-version=2023-11-01' -f $SubscriptionId, $ResourceGroupName, $AutomationAccountName, $JobName)
-
-  try {
-    $json = & az rest --method GET --uri $streamsUri --only-show-errors -o json 2>$null 3>$null 4>$null 5>$null 6>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Stream read failed.' }
-    $streamResponse = $json | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
-    if ($streamResponse -isnot [pscustomobject] -or $streamResponse.value -isnot [array]) {
-      throw 'Invalid stream response.'
-    }
-
-    $diagnostics = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($stream in $streamResponse.value) {
-      if ($stream -isnot [pscustomobject] -or $stream.properties -isnot [pscustomobject] -or
-          $stream.properties.streamType -isnot [string] -or
-          $stream.properties.streamType -cnotin @('Output', 'Error', 'Warning')) { continue }
-      $diagnostic = Get-AutomationRunbookDiagnostic $stream.properties.summary
-      if ($diagnostic -and $diagnostics.Add($diagnostic)) {
-        Write-Warning $diagnostic
-      }
-    }
-    $next = $streamResponse.PSObject.Properties['nextLink']
-    $coverage = if ($next -and $null -ne $next.Value -and
-        ($next.Value -isnot [string] -or $next.Value.Length -gt 0)) { ' (partial, first page only)' } else { '' }
-    Write-Warning ("Automation job '$JobName' stream records read: {0}{1}." -f $streamResponse.value.Count, $coverage)
-  }
-  catch {
-    Write-Warning "Could not retrieve output streams for Automation job '$JobName'."
-  }
-}
+. (Join-Path $PSScriptRoot 'AuditJobOutcome.ps1')
 
 function Get-AutomationJobStatus {
   param([Parameter(Mandatory = $true)]$Job)
@@ -862,6 +802,7 @@ function Get-AutomationJobStatus {
     }
     $sources += ,$properties.Value
   }
+  $status = ''
   foreach ($source in $sources) {
     $property = $source.PSObject.Properties['status']
     if (-not $property -or $null -eq $property.Value) {
@@ -871,10 +812,16 @@ function Get-AutomationJobStatus {
       throw 'Automation job status is not text.'
     }
     if (-not [string]::IsNullOrWhiteSpace($property.Value)) {
-      return $property.Value
+      if ($property.Value -cnotmatch '\A[A-Za-z][A-Za-z0-9]*\z') {
+        throw 'Automation job status has an invalid format.'
+      }
+      if ($status -and -not [string]::Equals($status, $property.Value, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Automation job status fields disagree.'
+      }
+      $status = $property.Value
     }
   }
-  return ''
+  return $status
 }
 
 function Wait-AutomationJob {
@@ -883,6 +830,8 @@ function Wait-AutomationJob {
     [Parameter(Mandatory = $true)][string]$ResourceGroupName,
     [Parameter(Mandatory = $true)][string]$AutomationAccountName,
     [Parameter(Mandatory = $true)][string]$JobName,
+    [Parameter(Mandatory = $true)][hashtable]$Binding,
+    [hashtable]$Parameters,
     [Parameter(Mandatory = $false)][int]$TimeoutSeconds = 900
   )
 
@@ -893,15 +842,11 @@ function Wait-AutomationJob {
     Start-Sleep -Seconds 10
 
     try {
-      $json = & az automation job show `
-        --subscription $SubscriptionId `
-        --resource-group $ResourceGroupName `
-        --automation-account-name $AutomationAccountName `
-        --name $JobName `
-        --only-show-errors `
-        -o json 2>$null 3>$null 4>$null 5>$null 6>$null
-      if ($LASTEXITCODE -ne 0) { throw 'Job read failed.' }
-      $job = $json | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+      $job = Invoke-AuditJobCli @(
+        'automation', 'job', 'show', '--subscription', $SubscriptionId,
+        '--resource-group', $ResourceGroupName, '--automation-account-name', $AutomationAccountName,
+        '--name', $JobName, '--only-show-errors', '-o', 'json'
+      )
     }
     catch {
       throw "Could not read Automation job '$JobName' in the selected account."
@@ -912,37 +857,80 @@ function Wait-AutomationJob {
       throw 'Automation job readback identifies a different job resource.'
     }
 
+    Update-AuditJobBinding $job $Binding $Parameters
     $status = Get-AutomationJobStatus -Job $job
-    if ($status -and -not [regex]::IsMatch($status, '\A[A-Za-z][A-Za-z0-9]*\z')) {
-      throw 'Automation job status has an invalid format.'
-    }
+    if (-not $status) { throw 'Automation job status is missing.' }
 
     $knownStates = $terminalStates + @('New', 'Activating', 'Queued', 'Starting', 'Running', 'Resuming', 'Stopping', 'Suspending', 'Blocked', 'Disconnected', 'Removing')
     $status = $knownStates.Where({ [string]::Equals($_, $status, [StringComparison]::OrdinalIgnoreCase) }, 'First')
     $status = if ($status.Count -eq 1) { $status[0] } else { 'Unknown' }
+    if ($Binding.StartStatus -in $terminalStates -and $Binding.StartStatus -ne $status) {
+      throw 'Automation job contradicts the start response terminal status.'
+    }
     Write-Host "  Job $JobName status: $status"
 
     $isTerminal = $terminalStates.Where({ [string]::Equals($_, $status, [StringComparison]::OrdinalIgnoreCase) }, 'First').Count -gt 0
     if ($isTerminal) {
-      if (-not [string]::Equals($status, 'Completed', [StringComparison]::OrdinalIgnoreCase)) {
-        Write-AutomationJobStreams `
-          -SubscriptionId $SubscriptionId `
-          -ResourceGroupName $ResourceGroupName `
-          -AutomationAccountName $AutomationAccountName `
-          -JobName $JobName
-
-        $diagnostic = Get-AutomationRunbookDiagnostic $job.PSObject.Properties['exception']?.Value
-        if (-not $diagnostic) {
-          $jobProperties = $job.PSObject.Properties['properties']?.Value
-          $diagnostic = if ($null -ne $jobProperties) {
-            Get-AutomationRunbookDiagnostic $jobProperties.PSObject.Properties['exception']?.Value
-          }
+      $failed = $status -ne 'Completed'
+      $bound = $Binding.Mode -and $Binding.HasRunbook -and $Binding.HasResourceId -and $Binding.ModeVerified
+      $jobProperties = $job.PSObject.Properties['properties']?.Value
+      # Keep array-shaped exception values intact so a single-element array
+      # cannot turn into an allowlisted scalar diagnostic.
+      $exceptions = ,$job.PSObject.Properties['exception']?.Value
+      if ($null -ne $jobProperties) { $exceptions += ,$jobProperties.PSObject.Properties['exception']?.Value }
+      $evidence = $null
+      $hasException = $false
+      foreach ($exception in $exceptions) {
+        if ($null -ne $exception -and ($exception -isnot [string] -or $exception.Length)) { $hasException = $true }
+      }
+      if ($failed -or ($bound -and -not $hasException)) {
+        $evidence = Read-AuditJobEvidence -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName `
+          -AutomationAccountName $AutomationAccountName -JobName $JobName -Binding $Binding -Failed:$failed
+      }
+      if ($failed) {
+        if ($null -eq $evidence.Rows) {
+          Write-Warning "Could not retrieve output streams for Automation job '$JobName'."
         }
-        $detail = if ($diagnostic) { " $diagnostic" } else { '' }
+        else {
+          $coverage = if ($evidence.Partial) { ' (partial, first page only)' } else { '' }
+          Write-Warning ("Automation job '$JobName' stream records read: {0}{1}." -f $evidence.Rows, $coverage)
+        }
+        if ($bound -and $evidence.Record) { Write-Warning (Format-AuditJobOutcome $evidence.Record $Binding) }
+        $diagnostics = @(
+          foreach ($text in $exceptions) { Get-AutomationRunbookDiagnostic $text }
+          if ($evidence.Diagnostic) { $evidence.Diagnostic }
+        ) | Select-Object -Unique
+        $detail = ''
+        if (@($diagnostics).Count -eq 1) {
+          if ($diagnostics -cmatch '\AAdvanced auditing validation failed for ([0-9]+) ') {
+            if ($bound -and $Binding.Mode -in @('FullValidation','SampleValidation') -and
+                ($Binding.SampleSize -eq 0 -or [int]$Matches[1] -le $Binding.SampleSize)) {
+              $scope = if ($Binding.SampleSize) { 'Sample validation' } else { 'Full validation' }
+              $detail = " $scope. $diagnostics"
+            }
+          }
+          else { $detail = " $diagnostics" }
+        }
         throw "Automation job '$JobName' finished with status '$status'.$detail"
       }
 
-      return $job
+      # Presentation is independent of the terminal state. Keep only verified
+      # identifiers and typed aggregate counts in the caller's return value.
+      $state = 'NotRequested'
+      if ($Binding.Mode) {
+        $state = if ($evidence) { $evidence.State } else { 'Unavailable' }
+        if ($state -eq 'Available') { Write-Host (Format-AuditJobOutcome $evidence.Record $Binding) }
+        else { Write-Warning "Automation job completed. Outcome evidence: $state. Counts withheld." -WarningAction Continue }
+      }
+      return [pscustomobject]@{
+        name = $JobName
+        jobId = $Binding.ServiceId
+        status = $status
+        properties = [pscustomobject]@{ jobId = $Binding.ServiceId; status = $status }
+        Evidence = $state
+        Mode = if ($bound) { $Binding.Mode } else { $null }
+        Outcome = ${evidence}?.Record
+      }
     }
   } while ((Get-Date) -lt $deadline)
 
@@ -976,16 +964,18 @@ function Start-AutomationRunbookAndWait {
     }
   }
 
+  $binding = New-AuditJobBinding $RunbookName $Parameters
   Assert-AuditAutomationWrite $HookContext $SubscriptionId $ResourceGroupName $AutomationAccountName $RunbookName
   try {
-    $json = & az @commandArgs 2>$null 3>$null 4>$null 5>$null 6>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Job start failed.' }
-    $job = $json | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    $job = Invoke-AuditJobCli $commandArgs
   }
   catch {
     throw 'Could not start the selected Automation runbook.'
   }
 
   $jobName = Get-AutomationJobResourceName -Job $job -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName
-  return (Wait-AutomationJob -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AutomationAccountName $AutomationAccountName -JobName $jobName)
+  Update-AuditJobBinding $job $binding $Parameters
+  $binding.StartStatus = Get-AutomationJobStatus $job
+  return (Wait-AutomationJob -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName `
+    -AutomationAccountName $AutomationAccountName -JobName $jobName -Binding $binding -Parameters $Parameters)
 }
