@@ -1,7 +1,11 @@
-# Backlog
+# Work tracking
 
-Use [the task list](docs/backlog.md) and its [canonical JSON](docs/backlog.json).
+Use [GitHub Issues](https://github.com/nathanmcnulty/azd-advanced-auditing/issues) to track work.
 
-The Markdown view is generated. Edit the JSON, then regenerate the view using the reference tooling. Existing TODO, roadmap and execution files retain design and historical evidence; their remaining work is reconciled through this backlog.
+## Existing issues
 
-Before claiming work, read applicable instructions, check current source, active worktree owners and dependencies. `proposed` is an idea awaiting selection; `ready` is bounded local work. A backlog status never authorizes live deployment, tenant writes, delivery, publication, merges, cleanup or required-check changes.
+- **AUD-002** — Prepare and execute the supported Exchange/Purview compatibility retest. [#1](https://github.com/nathanmcnulty/azd-advanced-auditing/issues/1)
+
+## Follow-ups to triage
+
+- **AUD-003** — Assess shared deployment validation and default-off Azure Monitor alerts for Automation failures and degraded retention. Preserve audit-specific checks and keep disabled alerts free of resource and permission changes.
