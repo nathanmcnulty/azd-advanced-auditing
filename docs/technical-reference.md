@@ -2,7 +2,7 @@
 
 ## Components
 
-`azd up` creates an Azure resource group, an Azure Automation account, a PowerShell 7.6 runtime with ExchangeOnlineManagement 3.10.1 or newer, a daily schedule, Automation variables, and three runbooks:
+`azd up` creates an Azure resource group, an Azure Automation account, a PowerShell 7.6 runtime with ExchangeOnlineManagement 3.11.1, a daily schedule, Automation variables, and three runbooks:
 
 - `Enable-AdvancedAuditing`;
 - `Validate-ExchangeManagedIdentity`;

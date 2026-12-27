@@ -12,9 +12,9 @@ Describe 'Advanced auditing template' {
     $validationRunbook = Get-Content -Path $validationRunbookPath -Raw
   }
 
-  It 'uses a supported PowerShell runtime for ExchangeOnlineManagement 3.10.1' {
+  It 'uses a supported PowerShell runtime for ExchangeOnlineManagement 3.11.1' {
     $bicep | Should -Match "version: '7\.6'"
-    $bicep | Should -Match 'ExchangeOnlineManagement/3\.10\.1'
+    $bicep | Should -Match 'ExchangeOnlineManagement/3\.11\.1'
   }
 
   It 'maps all values prepared by preprovision into Bicep parameters' {
@@ -196,7 +196,7 @@ function Get-Module {
   [CmdletBinding()]
   param([string]$Name, [switch]$ListAvailable)
   if ($Name -eq 'ExchangeOnlineManagement' -and $ListAvailable.IsPresent) {
-    return [pscustomobject]@{ Version = [version]'3.10.1'; Path = 'offline-fixture-module' }
+    return [pscustomobject]@{ Version = [version]'3.11.1'; Path = 'offline-fixture-module' }
   }
   throw "Unexpected module lookup: $Name"
 }

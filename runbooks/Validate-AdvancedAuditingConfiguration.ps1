@@ -107,7 +107,7 @@ function Get-AdvancedAuditingFailureSummary {
 }
 
 $exchangeOrganization = Get-ExchangeOrganization -ConfiguredValue $Organization
-$minimumExchangeOnlineManagementVersion = [version]'3.10.1'
+$minimumExchangeOnlineManagementVersion = [version]'3.11.1'
 $exchangeOnlineManagementModule = Get-Module -ListAvailable -Name 'ExchangeOnlineManagement' |
   Where-Object { $_.Version -ge $minimumExchangeOnlineManagementVersion } |
   Sort-Object Version -Descending |

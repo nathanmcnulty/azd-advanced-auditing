@@ -10,7 +10,7 @@ This template helps an administrator:
 - detect mailbox audit-bypass associations;
 - run the checks daily through an Azure Automation managed identity.
 
-> This deployment changes tenant-wide audit ingestion, retention, Exchange permissions, and mailbox auditing. The current PowerShell 7.6 and ExchangeOnlineManagement 3.10.1 combination still needs an authorized end-to-end retest; review [the known validation gap](docs/technical-reference.md#supported-platform-retest) before production use.
+> This deployment changes tenant-wide audit ingestion, retention, Exchange permissions, and mailbox auditing. The current PowerShell 7.6 and ExchangeOnlineManagement 3.11.1 combination still needs an authorized end-to-end retest; review [the known validation gap](docs/technical-reference.md#supported-platform-retest) before production use.
 
 ## Quickstart
 
@@ -22,7 +22,7 @@ From a new empty directory, run:
 azd init -t nathanmcnulty/azd-advanced-auditing && azd up
 ```
 
-The hooks reuse normal cached or browser authentication. The deployment installs ExchangeOnlineManagement 3.10.1 or later for the current user when needed; administrators do not need Node.js or a local application build toolchain.
+The hooks reuse normal cached or browser authentication. The deployment installs ExchangeOnlineManagement 3.11.1 or later for the current user when needed; administrators do not need Node.js or a local application build toolchain.
 
 ## What gets deployed
 
@@ -56,6 +56,12 @@ After `azd up`:
 5. Verify unified audit ingestion and the effective retention policy for the licenses in scope.
 
 Do not interpret a successful infrastructure deployment as proof that the currently documented Exchange module/runtime combination has passed the outstanding live retest.
+
+## Upgrade an existing project
+
+Use the reviewed target release to preview and apply a local file upgrade.
+The helper preserves azd environment and ownership state. See
+[standalone upgrades and release notices](docs/solution-upgrades.md).
 
 ## Documentation
 
