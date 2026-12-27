@@ -57,6 +57,12 @@ After `azd up`:
 
 Do not interpret a successful infrastructure deployment as proof that the currently documented Exchange module/runtime combination has passed the outstanding live retest.
 
+## Upgrade an existing project
+
+Use the reviewed target release to preview and apply a local file upgrade.
+The helper preserves azd environment and ownership state. See
+[standalone upgrades and release notices](docs/solution-upgrades.md).
+
 ## Documentation
 
 | Guide | Use it for |

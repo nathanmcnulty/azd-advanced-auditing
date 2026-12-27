@@ -182,7 +182,8 @@ tar -xOf "$archive" azd-advanced-auditing-v1.2.3/payload.txt > "$FIXTURE_ROOT/bu
         $result = Invoke-ReleaseProducerFixture
         $result.ExitCode | Should -Be 0 -Because $result.Output
         $commit = Get-Content (Join-Path $result.Root 'expected-commit.txt')
-        Get-Content (Join-Path $result.Root 'verify.outputs') | Should -Be "commit=$commit"
+        $tagObject = Get-Content (Join-Path $result.Root 'expected-tag-object.txt')
+        Get-Content (Join-Path $result.Root 'verify.outputs') | Should -Be @("commit=$commit", "tag_object=$tagObject")
         Get-Content (Join-Path $result.Root 'archived-commit.txt') | Should -Be $commit
         Get-Content (Join-Path $result.Root 'bundled-payload.txt') | Should -Be 'reviewed release'
         $calls = @(Get-Content (Join-Path $result.Root 'api.calls'))
